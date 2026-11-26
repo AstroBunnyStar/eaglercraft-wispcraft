@@ -672,6 +672,32 @@ if (js.includes(DONE_JAVA) && js.includes(SF_JAVA)) {
   lines.push("[skip] join notes: the quiet-close reporter was not in the expected shape");
 }
 
+// ---------------------------------------------------------------- patch 13: every relayed call heals the mux
+// Patch 7 only healed `fetchViaRelay`, which is what the page's shim calls. The sign-in panel calls the
+// bundle's own relay fetch directly: `HA()` asks for a device code and then polls the token endpoint
+// with it, so when the relay drops the multiplexor the poll dies with `Wisp(MuxTaskEnded)` and the
+// code a player approved is never exchanged. The join calls the same helper. Making the helper itself
+// retry through a rebuilt multiplexor covers every caller.
+const HEAL_TAIL = "catch(e){var m=String((e&&e.message)||e);if(!/MuxTaskEnded|Multiplexor task ended/.test(m))throw e;";
+const PLAIN_FETCH =
+  fetchFn && repairMatch
+    ? `async function ${fetchFn}(A,I){return await ${repairMatch[2]},await ${repairMatch[3]}.fetch(A,I)}`
+    : null;
+const HEALED_FETCH = PLAIN_FETCH
+  ? `async function ${fetchFn}(A,I){await ${repairMatch[2]};try{return await ${repairMatch[3]}.fetch(A,I)}` +
+    `${HEAL_TAIL}try{await ${nsId}.${RELAY_REPAIR}()}catch(_){}return await ${repairMatch[3]}.fetch(A,I)}}`
+  : null;
+
+if (HEALED_FETCH && js.includes(`async function ${fetchFn}(A,I){await ${repairMatch[2]};try{`)) {
+  lines.push("[ok]   every relayed HTTPS call retries through a rebuilt multiplexor");
+} else if (PLAIN_FETCH && HEALED_FETCH && js.includes(PLAIN_FETCH)) {
+  js = js.replace(PLAIN_FETCH, HEALED_FETCH);
+  changed++;
+  lines.push(`[fix]  ${fetchFn} heals the multiplexor too, so the sign-in poll and the join retry`);
+} else {
+  lines.push("[skip] relay heal: the relay-fetch helper was not in the expected shape");
+}
+
 // ---------------------------------------------------------------- validate before writing
 if (!fatal && changed) {
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wispcraft-patch-")), "check.js");

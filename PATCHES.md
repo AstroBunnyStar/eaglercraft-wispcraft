@@ -511,6 +511,14 @@ client: `session/minecraft/hasJoined` -> **204 in 271 ms**, `api.minecraftservic
 token is rejected, the request arrives), and the device-code endpoint -> **200 with a `user_code`**.
 Before the fix the same calls ended in `tls handshake eof` or never answered.
 
+A second failure sat behind that one: patch 7 healed only `fetchViaRelay`, the export the page's shim
+calls. The sign-in panel calls the bundle's own relay fetch (`LA`) directly - once for the device code
+and then in a loop for the token - so when the relay dropped the multiplexor the poll died with
+`Wisp(MuxTaskEnded)` and the code a player had just approved was never exchanged. The panel showed
+*An error occured: ... Multiplexor task ended* with the code still on screen. `LA` now retries once
+through a rebuilt multiplexor (patch 13), so the poll, the join and every other relayed call heal the
+same way the launcher's own fetch always did.
+
 ## Joining a Java server without touching its entry
 
 Three separate things had to line up, and each one was measured before it was believed:
