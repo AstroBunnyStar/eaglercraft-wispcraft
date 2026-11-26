@@ -163,7 +163,20 @@ if (alreadyApplied) {
 // third-party proxy. The identifier is discovered from the `return await <A>,await <B>.fetch(` shape.
 const RELAY_MARKER = ".fetchViaRelay=";
 const nsId = (js.match(/([A-Za-z_$][\w$]*)\.wispUrl\s*=/) || [])[1];
-const fetchFn = (js.match(/function\s+([A-Za-z_$][\w$]*)\s*\([^)]{0,24}\)\s*\{\s*return await [A-Za-z_$][\w$]*,\s*await [A-Za-z_$][\w$]*\.fetch\(/) || [])[1];
+/* the relay fetch appears in three shapes: the original `return await <ready>,await <client>.fetch(`,
+   this generator's first heal (`await <ready>;try{return await <client>.fetch(`) and the bounded one
+   (`await <ready>;var __f=...`). The name is matched by its head, and the ready promise and client
+   are read from the body, so a later patch can still recognise a bundle it already healed. */
+const RELAY_HEAD =
+  /async function ([A-Za-z_$][\w$]*)\(A,I\)\{(?:return await [A-Za-z_$][\w$]*,\s*await [A-Za-z_$][\w$]*\.fetch\(|await [A-Za-z_$][\w$]*;(?:var __f=|try\{return await))/;
+const relayHead = js.match(RELAY_HEAD);
+const fetchFn = relayHead
+  ? relayHead[1]
+  : (js.match(/function\s+([A-Za-z_$][\w$]*)\s*\([^)]{0,24}\)\s*\{\s*return await [A-Za-z_$][\w$]*,\s*await [A-Za-z_$][\w$]*\.fetch\(/) || [])[1];
+const relayBodyAt = relayHead ? relayHead.index : -1;
+const relayBody = relayBodyAt < 0 ? "" : js.slice(relayBodyAt, relayBodyAt + 480);
+const relayReady = (relayBody.match(/\((?:A,I)\)\{(?:return await|await) ([A-Za-z_$][\w$]*)/) || [])[1];
+const relayClient = (relayBody.match(/([A-Za-z_$][\w$]*)\.fetch\(A,I\)/) || [])[1];
 
 const alreadyExported = nsId && new RegExp("\\n" + nsId.replace(/\$/g, "\\$") + "\\.fetchViaRelay=").test(js);
 if (alreadyExported) {
@@ -190,9 +203,7 @@ if (alreadyExported) {
 // session authentication". The settings UI already knows how to rebuild it (a fresh client plus
 // replace_stream_provider), so the exported fetch retries through that once before giving up.
 const RELAY_REPAIR = "repairRelay";
-const repairMatch = js.match(
-  /async function ([A-Za-z_$][\w$]*)\(A,I\)\{return await ([A-Za-z_$][\w$]*),await ([A-Za-z_$][\w$]*)\.fetch\(/
-);
+const repairMatch = fetchFn && relayReady && relayClient ? [relayBody, fetchFn, relayReady, relayClient] : null;
 const readyMatch = js.match(/([A-Za-z_$][\w$]*)=new Promise\(A=>([A-Za-z_$][\w$]*)=A\)/);
 /* the init function is the async function that constructs the client: `KA=new NA(A,I)` */
 function findInitFn(clientVar) {
@@ -678,18 +689,35 @@ if (js.includes(DONE_JAVA) && js.includes(SF_JAVA)) {
 // with it, so when the relay drops the multiplexor the poll dies with `Wisp(MuxTaskEnded)` and the
 // code a player approved is never exchanged. The join calls the same helper. Making the helper itself
 // retry through a rebuilt multiplexor covers every caller.
-const HEAL_TAIL = "catch(e){var m=String((e&&e.message)||e);if(!/MuxTaskEnded|Multiplexor task ended/.test(m))throw e;";
+const HEAL_HEAD = fetchFn && repairMatch ? `async function ${fetchFn}(A,I){await ${repairMatch[2]};var __f=async function(){` : null;
+const HEAL_TAIL =
+  `catch(e){var m=String((e&&e.message)||e);` +
+  "if(!/MuxTaskEnded|Multiplexor task ended|Wispcraft relay timeout/.test(m))throw e;";
 const PLAIN_FETCH =
   fetchFn && repairMatch
     ? `async function ${fetchFn}(A,I){return await ${repairMatch[2]},await ${repairMatch[3]}.fetch(A,I)}`
     : null;
 const HEALED_FETCH = PLAIN_FETCH
-  ? `async function ${fetchFn}(A,I){await ${repairMatch[2]};try{return await ${repairMatch[3]}.fetch(A,I)}` +
-    `${HEAL_TAIL}try{await ${nsId}.${RELAY_REPAIR}()}catch(_){}return await ${repairMatch[3]}.fetch(A,I)}}`
+  ? `${HEAL_HEAD}var t,p=new Promise(function(_,j){t=setTimeout(function(){j(new Error("Wispcraft relay timeout"))},20000)});` +
+    `try{return await Promise.race([${repairMatch[3]}.fetch(A,I),p])}finally{clearTimeout(t)}};` +
+    `try{return await __f()}` +
+    `${HEAL_TAIL}try{await ${nsId}.${RELAY_REPAIR}()}catch(_){}return await __f()}}`
   : null;
 
-if (HEALED_FETCH && js.includes(`async function ${fetchFn}(A,I){await ${repairMatch[2]};try{`)) {
+/* the first form of this patch healed on an error but had no deadline, so an upgrade replaces it */
+const OLD_HEALED =
+  PLAIN_FETCH && repairMatch
+    ? `async function ${fetchFn}(A,I){await ${repairMatch[2]};try{return await ${repairMatch[3]}.fetch(A,I)}` +
+      `catch(e){var m=String((e&&e.message)||e);if(!/MuxTaskEnded|Multiplexor task ended/.test(m))throw e;` +
+      `try{await ${nsId}.${RELAY_REPAIR}()}catch(_){}return await ${repairMatch[3]}.fetch(A,I)}}`
+    : null;
+
+if (HEALED_FETCH && js.includes(HEAL_HEAD)) {
   lines.push("[ok]   every relayed HTTPS call retries through a rebuilt multiplexor");
+} else if (HEALED_FETCH && OLD_HEALED && js.includes(OLD_HEALED)) {
+  js = js.replace(OLD_HEALED, HEALED_FETCH);
+  changed++;
+  lines.push(`[fix]  ${fetchFn}'s retry now has a deadline, so a stalled request cannot hang the sign-in poll`);
 } else if (PLAIN_FETCH && HEALED_FETCH && js.includes(PLAIN_FETCH)) {
   js = js.replace(PLAIN_FETCH, HEALED_FETCH);
   changed++;
