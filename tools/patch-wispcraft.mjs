@@ -690,9 +690,13 @@ if (js.includes(DONE_JAVA) && js.includes(SF_JAVA)) {
 // code a player approved is never exchanged. The join calls the same helper. Making the helper itself
 // retry through a rebuilt multiplexor covers every caller.
 const HEAL_HEAD = fetchFn && repairMatch ? `async function ${fetchFn}(A,I){await ${repairMatch[2]};var __f=async function(){` : null;
-const HEAL_TAIL =
-  `catch(e){var m=String((e&&e.message)||e);` +
-  "if(!/MuxTaskEnded|Multiplexor task ended|Wispcraft relay timeout/.test(m))throw e;";
+/* the relay reports a stream it dropped during the handshake as `tls handshake eof` (an
+   `UnexpectedEof` inside hyper's Connect error), not as `MuxTaskEnded`: both mean the multiplexor is
+   gone and the same request succeeds after a rebuild */
+const HEAL_TEST_OLD = "if(!/MuxTaskEnded|Multiplexor task ended|Wispcraft relay timeout/.test(m))throw e;";
+const HEAL_TEST_NEW =
+  "if(!/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof|Wispcraft relay timeout/.test(m))throw e;";
+const HEAL_TAIL = `catch(e){var m=String((e&&e.message)||e);${HEAL_TEST_NEW}`;
 const PLAIN_FETCH =
   fetchFn && repairMatch
     ? `async function ${fetchFn}(A,I){return await ${repairMatch[2]},await ${repairMatch[3]}.fetch(A,I)}`
@@ -711,6 +715,12 @@ const OLD_HEALED =
       `catch(e){var m=String((e&&e.message)||e);if(!/MuxTaskEnded|Multiplexor task ended/.test(m))throw e;` +
       `try{await ${nsId}.${RELAY_REPAIR}()}catch(_){}return await ${repairMatch[3]}.fetch(A,I)}}`
     : null;
+
+if (js.includes(HEAL_TEST_OLD)) {
+  js = js.split(HEAL_TEST_OLD).join(HEAL_TEST_NEW);
+  changed++;
+  lines.push("[fix]  the retry also covers a handshake the relay dropped (tls handshake eof)");
+}
 
 if (HEALED_FETCH && js.includes(HEAL_HEAD)) {
   lines.push("[ok]   every relayed HTTPS call retries through a rebuilt multiplexor");
