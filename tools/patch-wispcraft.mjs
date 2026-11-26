@@ -401,6 +401,50 @@ if (js.includes(SWITCH_MARKER) && js.includes(GATE_MARKER)) {
 const DIAL_INTENT_MARKER = "__wispDialIntent";
 /* forward() runs before the dial now, so a dial that throws has to be able to reach the socket */
 const DIAL_FAIL_MARKER = "__onFail";
+/* The join-only behaviour must stay on java sockets. forward() also carries every HTTPS request the
+   epoxy client makes (Microsoft sign-in, the Mojang session join), and those streams must keep their
+   original order: the wasm provider's connected callback fires AFTER connect_tcp, and there is no
+   Minecraft frame to wait for and no java server to probe. Applying the java path to them made every
+   API call probe the endpoint on port 25565 and answer the provider before the dial, which is the
+   `tls handshake eof` / silent hang that broke sign-in and online-mode joins. */
+const JAVA_DIAL_MARKER = "__wispDialJava";
+const JAVA_STREAM_MARKER = "__javaSocket";
+const FWD_OLD_3 =
+  "async forward(A,__onFail,__onDone){var __open=A;queueMicrotask(function(){try{__open()}catch(e){__onFail&&__onFail(e)}});let I;try{";
+const FWD_2 =
+  "async forward(A,__onFail){var __java=this.__javaSocket===1,__open=A;" +
+  "if(__java)queueMicrotask(function(){try{__open()}catch(e){__onFail&&__onFail(e)}});let I;try{";
+const FWD_3 =
+  "async forward(A,__onFail,__onDone){var __java=this.__javaSocket===1,__open=A;" +
+  "if(__java)queueMicrotask(function(){try{__open()}catch(e){__onFail&&__onFail(e)}});let I;try{";
+const START_OPEN = "this.inner.forward(()=>{this.readyState=WebSocket.OPEN";
+const START_FLAG = "this.inner.__javaSocket=1,this.inner.forward(()=>{this.readyState=WebSocket.OPEN";
+const OLD_DIAL_START = "/* __wispDialIntent: wait for the client's first frame before dialing */";
+/* `const g=__g;` ends the old block and is also the point the original code called A() at */
+const JAVA_DIAL =
+  "/* __wispDialJava: the join-only reach check belongs to java sockets, not to HTTPS calls */" +
+  "var __self=this,__h=I?I.hostname:this.url.hostname," +
+  '__p=parseInt((I?I.port:this.url.port)||"25565",10)||25565,' +
+  "__t=I?I.host:this.url.host,__fm=parseInt(window.wispcraftFrameTimeout,10)||4000;" +
+  "if(__java&&void 0===__self.__frame){await new Promise(function(r){var d=0;" +
+  '__self.__decide=function(v){if(d)return;d=1,r(v)};' +
+  'setTimeout(function(){if(!d){d=1,r("data")}},__fm)})}' +
+  'if(__java&&__self.__frame!=="motd"&&window.wispcraftEnsureRelayReaches&&__h){' +
+  "try{await window.wispcraftEnsureRelayReaches(__h,__p)}catch(e){}}" +
+  "var __ns=window.wispcraft,__g,__bad;" +
+  "if(__ns&&__ns.__enterConnect)await __ns.__enterConnect();" +
+  "var __ms=parseInt(window.wispcraftDialTimeout,10)||15000,__timer," +
+  "__dial=(async function(x){return await SA,await KA.connect_tcp(x)})(__t);" +
+  "__dial.catch(function(){});" +
+  "try{__g=await Promise.race([__dial,new Promise(function(_,rej){__timer=setTimeout(function(){" +
+  'rej(new Error("the relay did not connect within "+__ms+" ms"))},__ms)})])}catch(e){__bad=e}' +
+  "finally{clearTimeout(__timer),__ns&&__ns.__leaveConnect&&__ns.__leaveConnect()}" +
+  "if(!__g){" +
+  'var __why=String((__bad&&(__bad.message||__bad))||"did not connect");' +
+  "if(__java)window.wispcraftNote&&window.wispcraftNote(\"relay dial failed for \"+__t+\": \"+__why);" +
+  "__onFail&&__onFail(__bad);return}" +
+  /* an HTTPS stream gets the connected callback in the position the original code called it in */
+  "const g=__g;if(!__java){try{__open()}catch(e){__onFail&&__onFail(e)}}";
 const FWD_OPEN_ANCHOR = "async forward(A){let I;try{";
 /* the trailing A() is the original "connected" callback: open is dispatched before the dial now, so
    it is consumed by the replacement instead of firing twice */
@@ -414,8 +458,24 @@ const CLOSE_ANCHOR = "close(){if(this.readyState!=WebSocket.CLOSING&&this.readyS
 const dialAnchors = [FWD_OPEN_ANCHOR, DIAL_ANCHOR, SEND_ANCHOR, MOTD_ANCHOR, IMPL_ANCHOR, START_ANCHOR, CLOSE_ANCHOR];
 const dialAnchorOk = dialAnchors.every((a) => js.split(a).length - 1 === 1);
 
-if (js.includes(DIAL_INTENT_MARKER) && js.includes(DIAL_FAIL_MARKER)) {
-  lines.push("[ok]   join-only reach check already present");
+if (js.includes(JAVA_DIAL_MARKER) && js.includes(JAVA_STREAM_MARKER)) {
+  lines.push("[ok]   join-only reach check already present (java sockets only)");
+} else if (js.includes(OLD_DIAL_START) && js.includes("async forward(A,__onFail,__onDone){")) {
+  /* A bundle built before the java-only split already carries the old dial block. Rewrite it in
+     place: the block is delimited by its marker and by `const g=__g;`, which is also the point the
+     original code called the connected callback at. */
+  const at = js.indexOf(OLD_DIAL_START);
+  const endMark = "const g=__g;";
+  const end = js.indexOf(endMark, at);
+  if (at < 0 || end < 0 || !js.includes(START_OPEN)) {
+    lines.push("[skip] join-only reach check: the earlier dial block could not be delimited");
+  } else {
+    js = js.slice(0, at) + JAVA_DIAL + js.slice(end + endMark.length);
+    js = js.replace(FWD_OLD_3, FWD_3);
+    js = js.replace(START_OPEN, START_FLAG);
+    changed++;
+    lines.push("[fix]  java stream: the join path is java-only again, and HTTPS streams keep their connect order");
+  }
 } else if (!dialAnchorOk) {
   lines.push("[skip] join-only reach check: the java stream anchors were not all found once");
 } else {
@@ -431,8 +491,9 @@ if (js.includes(DIAL_INTENT_MARKER) && js.includes(DIAL_FAIL_MARKER)) {
        WebSocket proxy does this), so dispatching open there reaches nobody - a caller that does
        `s = new WebSocket(..); s.onopen = ..` attaches its handler after the constructor returns. A
        real socket delivers open asynchronously for the same reason. The frame wait below still
-       keeps open ahead of the dial. */
-    "async forward(A,__onFail){var __open=A;queueMicrotask(function(){try{__open()}catch(e){__onFail&&__onFail(e)}});let I;try{"
+       keeps open ahead of the dial. Only a java socket gets this: an HTTPS stream's callback is the
+       provider's connected resolver, and it has to run after the dial. */
+    FWD_2
   );
 
   /* VI.__fail(): open already fired, so a dial that never connects has to end in the events a real
@@ -445,7 +506,7 @@ if (js.includes(DIAL_INTENT_MARKER) && js.includes(DIAL_FAIL_MARKER)) {
       'this.readyState=WebSocket.CLOSED;this.dispatchEvent(new Event("close"))}' +
       CLOSE_ANCHOR
   );
-  js = js.replace(START_ANCHOR, START_ANCHOR.slice(0, -1) + ",()=>this.__fail())");
+  js = js.replace(START_ANCHOR, "this.inner.__javaSocket=1," + START_ANCHOR.slice(0, -1) + ",()=>this.__fail())");
 
   js = js.replace(
     SEND_ANCHOR,
@@ -458,36 +519,7 @@ if (js.includes(DIAL_INTENT_MARKER) && js.includes(DIAL_FAIL_MARKER)) {
   js = js.replace(MOTD_ANCHOR, 'else if("accept: motd"==A.toLowerCase()){this.inner.impl?this.inner.ping():this.inner.__wantPing=1}}');
   js = js.replace(IMPL_ANCHOR, "this.impl=B,this.__wantPing&&(this.__wantPing=0,this.ping())}ping(){");
 
-  const dial =
-    "/* __wispDialIntent: wait for the client's first frame before dialing */" +
-    "var __self=this,__h=I?I.hostname:this.url.hostname," +
-    '__p=parseInt((I?I.port:this.url.port)||"25565",10)||25565,' +
-    "__t=I?I.host:this.url.host,__fm=parseInt(window.wispcraftFrameTimeout,10)||4000;" +
-    "if(void 0===__self.__frame){await new Promise(function(r){var d=0;" +
-    '__self.__decide=function(v){if(d)return;d=1,r(v)};' +
-    /* bounded: a socket that never sends a frame is treated as a join and dialled, rather than waiting
-       forever for a first packet that is not coming */
-    'setTimeout(function(){if(!d){d=1,r("data")}},__fm)})}' +
-    'if(__self.__frame!=="motd"&&window.wispcraftEnsureRelayReaches&&__h){' +
-    "try{await window.wispcraftEnsureRelayReaches(__h,__p)}catch(e){}}" +
-    "var __ns=window.wispcraft,__g,__bad;" +
-    "if(__ns&&__ns.__enterConnect)await __ns.__enterConnect();" +
-    /* a relay can accept the stream and then never answer, and its connect_tcp never settles: without a
-       bound the socket would sit open forever. window.wispcraftDialTimeout overrides the 15 s. */
-    "var __ms=parseInt(window.wispcraftDialTimeout,10)||15000,__timer," +
-    "__dial=(async function(x){return await SA,await KA.connect_tcp(x)})(__t);" +
-    "__dial.catch(function(){});" +
-    "try{__g=await Promise.race([__dial,new Promise(function(_,rej){__timer=setTimeout(function(){" +
-    "rej(new Error(\"the relay did not connect within \"+__ms+\" ms\"))},__ms)})])}catch(e){__bad=e}" +
-    "finally{clearTimeout(__timer),__ns&&__ns.__leaveConnect&&__ns.__leaveConnect()}" +
-    /* a failed dial is reported to the socket: it has already dispatched open, so staying quiet
-       would leave the join on a socket that looks connected and never answers */
-    "if(!__g){" +
-    'var __why=String((__bad&&(__bad.message||__bad))||"did not connect");' +
-    "window.wispcraftNote&&window.wispcraftNote(\"relay dial failed for \"+__t+\": \"+__why);" +
-    "__onFail&&__onFail(__bad);return}" +
-    "const g=__g;";
-  js = js.replace(DIAL_ANCHOR, dial);
+  js = js.replace(DIAL_ANCHOR, JAVA_DIAL);
   changed++;
   lines.push("[fix]  java stream asks for the reach check only for a join, and dials behind the connect gate");
 }
@@ -614,6 +646,30 @@ if (js.includes(QUIET_MARKER) && js.includes(QUIET_NOTE_MARKER)) {
   );
   changed++;
   lines.push("[fix]  a close the client asks for, and a clean end of stream, send one close and no error");
+}
+
+// ---------------------------------------------------------------- patch 12: the join notes stay on java streams
+// Patches 9-11 name the address a player joined in the launcher log. An HTTPS API request that ends
+// is not a java stream, so the same notes there are noise; they are gated on the flag patch 9 sets.
+// The failure is still delivered to the socket's callback either way.
+const DONE_JAVA = "var __done=function(){if(__java&&!__self.__wispQuiet&&!__self.__wispFail&&window.wispcraftNote&&__t)";
+const DONE_PLAIN = "var __done=function(){if(!__self.__wispQuiet&&!__self.__wispFail&&window.wispcraftNote&&__t)";
+const SF_JAVA =
+  '__self.__wispFail=1;if(__java&&window.wispcraftNote)window.wispcraftNote("java stream failed after connect: "+' +
+  'String((e&&(e.message||e))||"stream error"));__onFail&&__onFail(e)};try{';
+const SF_PLAIN =
+  '__self.__wispFail=1;window.wispcraftNote&&window.wispcraftNote("java stream failed after connect: "+' +
+  'String((e&&(e.message||e))||"stream error")),__onFail&&__onFail(e)};try{';
+
+if (js.includes(DONE_JAVA) && js.includes(SF_JAVA)) {
+  lines.push("[ok]   join notes are java-only");
+} else if (js.includes(DONE_PLAIN) && js.includes(SF_PLAIN)) {
+  js = js.split(DONE_PLAIN).join(DONE_JAVA);
+  js = js.split(SF_PLAIN).join(SF_JAVA);
+  changed++;
+  lines.push("[fix]  the java stream's end/failure notes no longer report HTTPS streams");
+} else {
+  lines.push("[skip] join notes: the quiet-close reporter was not in the expected shape");
 }
 
 // ---------------------------------------------------------------- validate before writing

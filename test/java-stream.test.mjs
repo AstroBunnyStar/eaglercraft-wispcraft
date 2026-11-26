@@ -158,7 +158,7 @@ function makeCtx() {
   ctx.wispcraft = ctx.window.wispcraft;
   ctx.globalThis = ctx;
   vm.createContext(ctx);
-  vm.runInContext(VI + "\n" + WI + "\n;globalThis.__VI=VI;", ctx);
+  vm.runInContext(VI + "\n" + WI + "\n;globalThis.__VI=VI;globalThis.__WI=WI;", ctx);
   return ctx;
 }
 
@@ -170,6 +170,27 @@ function openSocket(ctx) {
   return ws;
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* An HTTPS API request (Microsoft sign-in, the Mojang session join) travels the same wisp client but
+   is not a java socket: there is no Minecraft frame to classify and no server to probe, and the
+   provider's connected callback must fire where the original code called it - after connect_tcp.
+   Applying the join path here made every request probe the endpoint on port 25565 and answer before
+   the dial, which surfaced as `tls handshake eof` and as fetches that never settled. */
+test("java stream: an HTTPS wisp stream keeps the original connect order", async () => {
+  const ctx = makeCtx();
+  const impl = new ctx.__WI("java://java://example.com:443", {});
+  let opened = 0;
+  await impl.forward(() => { opened++; ctx.log.push("open"); });
+  const dialAt = ctx.log.findIndex((l) => l.startsWith("connect_tcp:"));
+  check("an HTTPS stream dials the address it was given", ctx.log.includes("connect_tcp:example.com:443"), ctx.log.join(" "));
+  check("it asks for no reach check", ctx.reach.length === 0, ctx.reach.join(" ") || "none");
+  check("it never waits for a Minecraft frame",
+    !ctx.log.some((l) => l.startsWith("reach:")) && dialAt >= 0, ctx.log.join(" "));
+  check("its connected callback runs after the dial",
+    opened === 1 && ctx.log.indexOf("open") > dialAt, ctx.log.join(" "));
+  check("it is not reported as a java join",
+    !ctx.notes.some((n) => /java stream/.test(n)), ctx.notes.join(" | ") || "no notes");
+});
 
 test("java stream: a ping is not probed, a join is, and a failed dial closes the socket", async () => {
   /* 1. a status ping */
