@@ -201,7 +201,11 @@ test("relay failover: sequential sweep, a refused switch, and the join-only chec
     /* the java stream: open first, dial only once the first frame says ping or join */
     const fwd = js.indexOf("async forward(A,__onFail,__onDone){");
     const fwdBody = fwd < 0 ? "" : js.slice(fwd, fwd + 2600);
-    check("the java stream dispatches open before it dials", /async forward\(A,__onFail,__onDone\)\{var __open=A;queueMicrotask\(/.test(js), "");
+    check("only a java stream dispatches open before it dials",
+      /async forward\(A,__onFail,__onDone\)\{var __java=this\.__javaSocket===1,__open=A;if\(__java\)queueMicrotask\(/.test(js), "");
+    check("the java socket marks its stream before it starts", /__javaSocket=1,this\.inner\.forward\(/.test(js), "");
+    check("an HTTPS stream keeps the original connect order",
+      /const g=__g;if\(!__java\)\{try\{__open\(\)\}/.test(js), "");
     check("open is delivered asynchronously, like a real socket", /queueMicrotask\(function\(\)\{try\{__open\(\)/.test(js), "");
     check("the dial is bounded by a timeout", /wispcraftDialTimeout/.test(fwdBody) && /Promise.race/.test(fwdBody), "");
     check("the frame wait is bounded too", /wispcraftFrameTimeout/.test(fwdBody), "");
@@ -236,10 +240,12 @@ test("relay failover: sequential sweep, a refused switch, and the join-only chec
     check("the srv answer becomes the dial target, string form included",
       /__srv&&typeof __srv=="object"/.test(js) && /srv "\+this\.url\.hostname\+" -> "\+__srv/.test(js), "");
     check("the dial waits for that first frame",
-      fwdBody.includes("__wispDialIntent") && fwdBody.includes("void 0===__self.__frame){await new Promise"), "");
+      fwdBody.includes("__wispDialJava") && fwdBody.includes("if(__java&&void 0===__self.__frame){await new Promise"), "");
     const reachAt = fwdBody.indexOf("window.wispcraftEnsureRelayReaches(__h,__p)");
     check("the reach check is skipped for a status ping",
-      reachAt > 0 && /if\(__self\.__frame!=="motd"&&window\.wispcraftEnsureRelayReaches&&__h\)/.test(fwdBody), "");
+      reachAt > 0 && /if\(__java&&__self\.__frame!=="motd"&&window\.wispcraftEnsureRelayReaches&&__h\)/.test(fwdBody), "");
+    check("neither the frame wait nor the reach check runs for an HTTPS stream",
+      !/if\(void 0===__self\.__frame\)/.test(fwdBody) && !/if\(__self\.__frame!=="motd"&&window/.test(fwdBody), "");
     check("the join adds a reach check for the address actually being dialed",
       /__h=I\?I\.hostname:this\.url\.hostname/.test(fwdBody) && /__p=parseInt\(/.test(fwdBody), "");
     const dialAt = fwdBody.indexOf("connect_tcp(x)");

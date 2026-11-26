@@ -487,6 +487,30 @@ Two related facts recorded while chasing the same failure:
   -> `geo.minemen.club:25565`. `resolveSrv()` in the head script asks DNS-over-HTTPS (Cloudflare,
   falling back to Google), caches for six hours, and `addJavaServer`/`?server=` name the SRV target.
 
+### Patch 9 must not touch HTTPS streams (2026-11-26)
+
+Patch 9's join path - open the stream before dialling, wait for the first frame, probe the relay's
+reach, gate the socket on the answer - was written for `java://` sockets but applied to **every**
+wisp stream. HTTPS traffic (the epoxy client behind `LA`) was then opened before its CONNECT went out
+and probed as if it were a game server on 25565, so the wasm's connected callback fired before
+`connect_tcp`: the Microsoft device-code request, the Mojang session join and every other relayed
+HTTPS call failed with `tls handshake eof` or hung. That is why a browser could appear signed in,
+see a server's ping and MOTD (those go over the Java path, which patch 9 made work) and then never
+reach the world - and why an expired token could not be replaced, since the sign-in request itself
+died the same way.
+
+`VI.start()` (the Java socket) now sets `__javaSocket = 1` on its stream and only that stream gets
+the early open, the first-frame wait, the reach probe and the join notes; every other stream keeps
+the original order, `__open()` after `__dial()`. The patch generator upgrades an already-patched
+bundle in place (`__wispDialIntent` -> `__wispDialJava`), and patch 12 keeps the join notes on Java
+streams only.
+
+Measured on a local build through `wss://truffled.lol/wisp/` after the fix, from the bundle's own
+client: `session/minecraft/hasJoined` -> **204 in 271 ms**, `api.minecraftservices.com/minecraft/profile`
+-> **401 in 322 ms**, `session/minecraft/join` with a placeholder token -> **403 in 55 ms** (the
+token is rejected, the request arrives), and the device-code endpoint -> **200 with a `user_code`**.
+Before the fix the same calls ended in `tls handshake eof` or never answered.
+
 ## Joining a Java server without touching its entry
 
 Three separate things had to line up, and each one was measured before it was believed:
