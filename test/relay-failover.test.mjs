@@ -198,6 +198,12 @@ test("relay failover: sequential sweep, a refused switch, and the join-only chec
     check("switchRelay releases the held-back connects on every path",
       (body.match(/__releaseConnects\(\)/g) || []).length >= 2, `${(body.match(/__releaseConnects\(\)/g) || []).length} releases`);
 
+    /* every relayed HTTPS call heals the multiplexor, not just the exported fetch */
+    const laAt = js.search(/async function [A-Za-z_$][\w$]*\(A,I\)\{await [A-Za-z_$][\w$]*;try\{return await [A-Za-z_$][\w$]*\.fetch\(A,I\)\}/);
+    const laBody = laAt < 0 ? "" : js.slice(laAt, laAt + 420);
+    check("the relay fetch heals the multiplexor for every caller",
+      laAt > 0 && /repairRelay\(\)/.test(laBody) && /MuxTaskEnded/.test(laBody), laBody.slice(0, 70));
+
     /* the java stream: open first, dial only once the first frame says ping or join */
     const fwd = js.indexOf("async forward(A,__onFail,__onDone){");
     const fwdBody = fwd < 0 ? "" : js.slice(fwd, fwd + 2600);
