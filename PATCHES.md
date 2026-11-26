@@ -517,9 +517,12 @@ and then in a loop for the token - so when the relay dropped the multiplexor the
 `Wisp(MuxTaskEnded)` and the code a player had just approved was never exchanged. The panel showed
 *An error occured: ... Multiplexor task ended* with the code still on screen. Worse, a request that
 stalled while the game was still compiling never failed at all, so the poll waited on it forever.
-`LA` now bounds every request at 20 s and retries once through a rebuilt multiplexor on a timeout or
-`MuxTaskEnded` (patch 13), so the device-code call, the token poll, the join and every other relayed
-call heal the same way the launcher's own fetch always did.
+`LA` now bounds every request at 20 s and retries once through a rebuilt multiplexor on a timeout,
+`MuxTaskEnded`, or the `tls handshake eof` (hyper's `UnexpectedEof`) a dropped stream reports during
+the handshake (patch 13), so the device-code call, the token poll, the join and every other relayed
+call heal the same way the launcher's own fetch always did. Before that last pattern was included,
+the retry never ran: the request died in about 40 ms with `tls handshake eof` while the very next
+call through a rebuilt multiplexor succeeded.
 
 ## Joining a Java server without touching its entry
 

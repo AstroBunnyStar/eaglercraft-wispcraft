@@ -205,6 +205,8 @@ test("relay failover: sequential sweep, a refused switch, and the join-only chec
       laAt > 0 && /repairRelay\(\)/.test(laBody) && /MuxTaskEnded/.test(laBody), laBody.slice(0, 70));
     check("a stalled relay request is bounded and then retried, not left pending",
       /Wispcraft relay timeout/.test(laBody) && /Promise\.race/.test(laBody) && /clearTimeout\(t\)/.test(laBody), laBody.slice(0, 70));
+    check("a dropped handshake is retried, not just MuxTaskEnded",
+      /tls handshake eof/.test(laBody) && /UnexpectedEof/.test(laBody), laBody.slice(0, 70));
 
     /* the java stream: open first, dial only once the first frame says ping or join */
     const fwd = js.indexOf("async forward(A,__onFail,__onDone){");
