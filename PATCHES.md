@@ -515,9 +515,11 @@ A second failure sat behind that one: patch 7 healed only `fetchViaRelay`, the e
 calls. The sign-in panel calls the bundle's own relay fetch (`LA`) directly - once for the device code
 and then in a loop for the token - so when the relay dropped the multiplexor the poll died with
 `Wisp(MuxTaskEnded)` and the code a player had just approved was never exchanged. The panel showed
-*An error occured: ... Multiplexor task ended* with the code still on screen. `LA` now retries once
-through a rebuilt multiplexor (patch 13), so the poll, the join and every other relayed call heal the
-same way the launcher's own fetch always did.
+*An error occured: ... Multiplexor task ended* with the code still on screen. Worse, a request that
+stalled while the game was still compiling never failed at all, so the poll waited on it forever.
+`LA` now bounds every request at 20 s and retries once through a rebuilt multiplexor on a timeout or
+`MuxTaskEnded` (patch 13), so the device-code call, the token poll, the join and every other relayed
+call heal the same way the launcher's own fetch always did.
 
 ## Joining a Java server without touching its entry
 
