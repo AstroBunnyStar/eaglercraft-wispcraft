@@ -783,6 +783,41 @@ if (js.includes("__poll=") && js.includes("++__tries>10")) {
   lines.push("[skip] sign-in poll: the token request was not in the expected shape");
 }
 
+// ---------------------------------------------------------------- patch 15: the account chain retries relay faults
+// The device-code poll survives a stall (patch 14), but the four calls that turn a Microsoft token into
+// a Minecraft session - Xbox authenticate, XSTS, login_with_xbox, profile - still died on the first
+// `tls handshake eof`, leaving the approved code unused and the player signing in again. Each of them
+// now retries a relay fault through a rebuilt multiplexor, the same way the poll does, and still
+// rethrows anything a retry cannot fix (an XSTS refusal, a 404 profile) at once.
+const AUTH_HELPER =
+  'async function __authRetry(__u,__i){for(var __n=0;;){try{return await LA(__u,__i)}catch(__e){' +
+  'var __m=String((__e&&__e.message)||__e);' +
+  'if(!/Wispcraft relay timeout|MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m)||++__n>5)throw __e;' +
+  'try{await A.repairRelay()}catch(_){}await new Promise(function(__r){setTimeout(__r,1200)})}}}';
+const AUTH_ANCHOR = 'const UA="c36a9fb6-4f2a-41ff-90bd-ae7cc92031eb";';
+const AUTH_CALLS = [
+  "https://user.auth.xboxlive.com/user/authenticate",
+  "https://xsts.auth.xboxlive.com/xsts/authorize",
+  "https://api.minecraftservices.com/authentication/login_with_xbox",
+  "https://api.minecraftservices.com/minecraft/profile",
+];
+
+if (js.includes("__authRetry(")) {
+  lines.push("[ok]   the account chain retries a relay fault, not just the poll");
+} else if (js.includes(AUTH_ANCHOR)) {
+  js = js.replace(AUTH_ANCHOR, AUTH_HELPER + AUTH_ANCHOR);
+  let rewired = 0;
+  for (const url of AUTH_CALLS) {
+    const from = `await LA("${url}"`;
+    const to = `await __authRetry("${url}"`;
+    if (js.includes(from)) { js = js.split(from).join(to); rewired++; }
+  }
+  changed++;
+  lines.push(`[fix]  ${rewired} account-chain calls retry a relay fault with a rebuilt multiplexor`);
+} else {
+  lines.push("[skip] account chain: the client id anchor was not found");
+}
+
 // ---------------------------------------------------------------- validate before writing
 if (!fatal && changed) {
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wispcraft-patch-")), "check.js");
