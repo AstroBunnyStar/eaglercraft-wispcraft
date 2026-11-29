@@ -118,6 +118,13 @@ test("the sign-in poll waits out a relay stall instead of ending the sign-in", (
   assert.match(poll, /device_code:g/, "the same device code is re-sent");
 });
 
+test("the mux-ready wait is inside the request deadline", () => {
+  /* a relay that never finishes connecting used to leave `await SA` pending before the 20 s race, so a
+     wedged mux produced no timeout, no repair and no error - the sign-in simply stopped */
+  assert.match(js, /Promise\.race\(\[\(async function\(\)\{await SA;return await/, "readiness must be raced against the deadline");
+  assert.doesNotMatch(js, /;await SA;var __f=async function/, "readiness must not be awaited before the race");
+});
+
 test("the account chain retries a relay fault through a rebuilt multiplexor", async () => {
   const at = js.indexOf("async function __authRetry(");
   const end = js.indexOf("const UA=", at);

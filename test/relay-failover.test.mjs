@@ -199,12 +199,14 @@ test("relay failover: sequential sweep, a refused switch, and the join-only chec
       (body.match(/__releaseConnects\(\)/g) || []).length >= 2, `${(body.match(/__releaseConnects\(\)/g) || []).length} releases`);
 
     /* every relayed HTTPS call heals the multiplexor, not just the exported fetch */
-    const laAt = js.search(/async function [A-Za-z_$][\w$]*\(A,I\)\{await [A-Za-z_$][\w$]*;var __f=async function\(\)\{/);
+    const laAt = js.search(/async function [A-Za-z_$][\w$]*\(A,I\)\{var __f=async function\(\)\{/);
     const laBody = laAt < 0 ? "" : js.slice(laAt, laAt + 1400);
     check("the relay fetch heals the multiplexor for every caller",
       laAt > 0 && /repairRelay\(\)/.test(laBody) && /MuxTaskEnded/.test(laBody), laBody.slice(0, 70));
     check("a stalled relay request is bounded and then retried, not left pending",
       /Wispcraft relay timeout/.test(laBody) && /Promise\.race/.test(laBody) && /clearTimeout\(t\)/.test(laBody), laBody.slice(0, 70));
+    check("the mux-ready wait is inside that bound",
+      /Promise\.race\(\[\(async function\(\)\{await [A-Za-z_$][\w$]*;return await/.test(laBody), laBody.slice(0, 90));
     check("a dropped handshake is retried, not just MuxTaskEnded",
       /tls handshake eof/.test(laBody) && /UnexpectedEof/.test(laBody), laBody.slice(0, 70));
     /* the deadline may mean the request was delivered: only a repeat that cannot create anything runs */
