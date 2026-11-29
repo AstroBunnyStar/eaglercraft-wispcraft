@@ -756,6 +756,33 @@ if (HEALED_FETCH && hasRepeatGuard) {
   lines.push("[skip] relay heal: the relay-fetch helper was not in the expected shape");
 }
 
+// ---------------------------------------------------------------- patch 14: the poll survives a relay stall
+// Patch 13 bounds every relayed call at 20 s, which is right for a request but wrong for the sign-in
+// poll: the poll is a loop, and a relay that stalls while the code is being approved now ends it with
+// `Wispcraft relay timeout` instead of asking again. A device code stays valid for its whole lifetime,
+// so the poll can simply wait out the stall and re-ask with the same code - which is also why this is
+// a retry of a poll and not a second device-code request.
+const POLL_URL = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+const POLL_CALL_OLD =
+  `const I=await LA("${POLL_URL}",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},` +
+  `body:new URLSearchParams({client_id:UA,grant_type:"urn:ietf:params:oauth:grant-type:device_code",device_code:g}).toString()}),C=await I.json();`;
+const POLL_CALL_NEW =
+  `var __poll,__tries=0;for(;;){try{__poll=await LA("${POLL_URL}",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},` +
+  `body:new URLSearchParams({client_id:UA,grant_type:"urn:ietf:params:oauth:grant-type:device_code",device_code:g}).toString()});break}` +
+  `catch(__e){var __pm=String((__e&&__e.message)||__e);` +
+  `if(!/Wispcraft relay timeout|MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__pm)||++__tries>10)throw __e;` +
+  `await new Promise(function(__k){setTimeout(__k,3000)})}}const C=await __poll.json();`;
+
+if (js.includes("__poll=") && js.includes("++__tries>10")) {
+  lines.push("[ok]   the device-code poll waits out a relay stall instead of failing the sign-in");
+} else if (js.includes(POLL_CALL_OLD)) {
+  js = js.split(POLL_CALL_OLD).join(POLL_CALL_NEW);
+  changed++;
+  lines.push("[fix]  the device-code poll re-asks through a stall instead of ending the sign-in");
+} else {
+  lines.push("[skip] sign-in poll: the token request was not in the expected shape");
+}
+
 // ---------------------------------------------------------------- validate before writing
 if (!fatal && changed) {
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wispcraft-patch-")), "check.js");

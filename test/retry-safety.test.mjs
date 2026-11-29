@@ -109,6 +109,15 @@ test("a POST the relay dropped in the handshake is retried, because nothing was 
   assert.equal(h.calls.length, 2, `sent ${h.calls.length} times`);
 });
 
+test("the sign-in poll waits out a relay stall instead of ending the sign-in", () => {
+  /* the poll is a loop: a stall is retried inside it with the SAME device code, which is why the
+     guard above may repeat the poll while the device-code request itself is never repeated */
+  assert.match(js, /__tries>10/, "the poll must bound its own retries");
+  assert.match(js, /Wispcraft relay timeout\|MuxTaskEnded\|Multiplexor task ended\|tls handshake eof\|UnexpectedEof/, "only relay faults are waited out");
+  const poll = js.slice(js.indexOf("__poll="), js.indexOf("__poll=") + 900);
+  assert.match(poll, /device_code:g/, "the same device code is re-sent");
+});
+
 test("an unexplained failure is not retried", async () => {
   const h = harness(() => Promise.reject(new Error("HTTP 500 from the relay")));
   await assert.rejects(h.la(JOIN, { method: "POST", body: "{}" }), /HTTP 500/);
