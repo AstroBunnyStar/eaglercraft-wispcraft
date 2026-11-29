@@ -693,19 +693,38 @@ const HEAL_HEAD = fetchFn && repairMatch ? `async function ${fetchFn}(A,I){await
 /* the relay reports a stream it dropped during the handshake as `tls handshake eof` (an
    `UnexpectedEof` inside hyper's Connect error), not as `MuxTaskEnded`: both mean the multiplexor is
    gone and the same request succeeds after a rebuild */
-const HEAL_TEST_OLD = "if(!/MuxTaskEnded|Multiplexor task ended|Wispcraft relay timeout/.test(m))throw e;";
-const HEAL_TEST_NEW =
-  "if(!/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof|Wispcraft relay timeout/.test(m))throw e;";
-const HEAL_TAIL = `catch(e){var m=String((e&&e.message)||e);${HEAL_TEST_NEW}`;
+/* A request that hit the 20 s deadline may already have reached the server, so repeating it is only
+   safe when a repeat cannot create anything: GET/HEAD, or the device-code *poll*, which re-sends the
+   `device_code` Microsoft already handed out. The device-code request itself, the session join and a
+   refresh-token grant are never repeated after a deadline - that is exactly how a join, or a second
+   code, gets submitted twice. A dropped multiplexor or a failed TLS handshake means nothing was sent,
+   so those keep retrying for every method. */
+const RETRY_ANY = "/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof|Wispcraft relay timeout/";
+const RETRY_SENT = "/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/";
+const REPEAT_GUARD =
+  'var __mm=String((I&&I.method)||"GET").toUpperCase(),' +
+  '__safe="GET"===__mm||"HEAD"===__mm||' +
+  '"POST"===__mm&&/oauth2\\/v2\\.0\\/token/.test(String(A))&&/grant_type=[^&]*device_code/.test(String((I&&I.body)||""));';
+const DEADLINE_OLD = 't=setTimeout(function(){j(new Error("Wispcraft relay timeout"))},20000)';
+const DEADLINE_NEW =
+  't=setTimeout(function(){var e=new Error("Wispcraft relay timeout");e.__wispDeadline=1;j(e)},20000)';
+const CATCH_OLD =
+  `};try{return await __f()}catch(e){var m=String((e&&e.message)||e);if(!${RETRY_ANY}.test(m))throw e;`;
+const CATCH_NEW =
+  `};${REPEAT_GUARD}try{return await __f()}catch(e){var m=String((e&&e.message)||e);` +
+  `if(e&&e.__wispDeadline&&!__safe)throw e;` +
+  `if(!(e&&e.__wispDeadline)&&!${RETRY_SENT}.test(m))throw e;`;
 const PLAIN_FETCH =
   fetchFn && repairMatch
     ? `async function ${fetchFn}(A,I){return await ${repairMatch[2]},await ${repairMatch[3]}.fetch(A,I)}`
     : null;
 const HEALED_FETCH = PLAIN_FETCH
-  ? `${HEAL_HEAD}var t,p=new Promise(function(_,j){t=setTimeout(function(){j(new Error("Wispcraft relay timeout"))},20000)});` +
+  ? `${HEAL_HEAD}var t,p=new Promise(function(_,j){${DEADLINE_NEW}});` +
     `try{return await Promise.race([${repairMatch[3]}.fetch(A,I),p])}finally{clearTimeout(t)}};` +
-    `try{return await __f()}` +
-    `${HEAL_TAIL}try{await ${nsId}.${RELAY_REPAIR}()}catch(_){}return await __f()}}`
+    `${REPEAT_GUARD}try{return await __f()}catch(e){var m=String((e&&e.message)||e);` +
+    `if(e&&e.__wispDeadline&&!__safe)throw e;` +
+    `if(!(e&&e.__wispDeadline)&&!${RETRY_SENT}.test(m))throw e;` +
+    `try{await ${nsId}.${RELAY_REPAIR}()}catch(_){}return await __f()}}`
   : null;
 
 /* the first form of this patch healed on an error but had no deadline, so an upgrade replaces it */
@@ -716,22 +735,23 @@ const OLD_HEALED =
       `try{await ${nsId}.${RELAY_REPAIR}()}catch(_){}return await ${repairMatch[3]}.fetch(A,I)}}`
     : null;
 
-if (js.includes(HEAL_TEST_OLD)) {
-  js = js.split(HEAL_TEST_OLD).join(HEAL_TEST_NEW);
-  changed++;
-  lines.push("[fix]  the retry also covers a handshake the relay dropped (tls handshake eof)");
-}
+const hasRepeatGuard = js.includes("e.__wispDeadline=1") && js.includes('__safe="GET"===__mm');
 
-if (HEALED_FETCH && js.includes(HEAL_HEAD)) {
-  lines.push("[ok]   every relayed HTTPS call retries through a rebuilt multiplexor");
+if (HEALED_FETCH && hasRepeatGuard) {
+  lines.push("[ok]   every relayed call heals the mux; a retry after the deadline cannot repeat a POST");
+} else if (HEALED_FETCH && js.includes(CATCH_OLD) && js.includes(DEADLINE_OLD)) {
+  js = js.split(CATCH_OLD).join(CATCH_NEW);
+  js = js.split(DEADLINE_OLD).join(DEADLINE_NEW);
+  changed++;
+  lines.push("[fix]  a timed-out retry no longer resubmits the session join or a second device code");
 } else if (HEALED_FETCH && OLD_HEALED && js.includes(OLD_HEALED)) {
   js = js.replace(OLD_HEALED, HEALED_FETCH);
   changed++;
-  lines.push(`[fix]  ${fetchFn}'s retry now has a deadline, so a stalled request cannot hang the sign-in poll`);
+  lines.push(`[fix]  ${fetchFn}'s retry now has a deadline, and the deadline cannot repeat a POST`);
 } else if (PLAIN_FETCH && HEALED_FETCH && js.includes(PLAIN_FETCH)) {
   js = js.replace(PLAIN_FETCH, HEALED_FETCH);
   changed++;
-  lines.push(`[fix]  ${fetchFn} heals the multiplexor too, so the sign-in poll and the join retry`);
+  lines.push(`[fix]  ${fetchFn} heals the mux, with a deadline that cannot repeat a POST`);
 } else {
   lines.push("[skip] relay heal: the relay-fetch helper was not in the expected shape");
 }

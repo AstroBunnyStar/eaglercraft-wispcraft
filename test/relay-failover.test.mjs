@@ -200,13 +200,23 @@ test("relay failover: sequential sweep, a refused switch, and the join-only chec
 
     /* every relayed HTTPS call heals the multiplexor, not just the exported fetch */
     const laAt = js.search(/async function [A-Za-z_$][\w$]*\(A,I\)\{await [A-Za-z_$][\w$]*;var __f=async function\(\)\{/);
-    const laBody = laAt < 0 ? "" : js.slice(laAt, laAt + 620);
+    const laBody = laAt < 0 ? "" : js.slice(laAt, laAt + 1400);
     check("the relay fetch heals the multiplexor for every caller",
       laAt > 0 && /repairRelay\(\)/.test(laBody) && /MuxTaskEnded/.test(laBody), laBody.slice(0, 70));
     check("a stalled relay request is bounded and then retried, not left pending",
       /Wispcraft relay timeout/.test(laBody) && /Promise\.race/.test(laBody) && /clearTimeout\(t\)/.test(laBody), laBody.slice(0, 70));
     check("a dropped handshake is retried, not just MuxTaskEnded",
       /tls handshake eof/.test(laBody) && /UnexpectedEof/.test(laBody), laBody.slice(0, 70));
+    /* the deadline may mean the request was delivered: only a repeat that cannot create anything runs */
+    check("the deadline marks its own error", /__wispDeadline=1/.test(laBody), laBody.slice(0, 70));
+    check("a timed-out POST is reported, not repeated",
+      /if\(e&&e\.__wispDeadline&&!__safe\)throw e;/.test(laBody), laBody.slice(0, 70));
+    check("GET and HEAD may repeat after a deadline",
+      /"GET"===__mm/.test(laBody) && /"HEAD"===__mm/.test(laBody), laBody.slice(0, 70));
+    check("the device-code poll may repeat, because it re-sends the same code",
+      /grant_type=\[\^&\]\*device_code/.test(laBody) && /oauth2/.test(laBody), laBody.slice(0, 70));
+    check("a handshake the relay dropped still retries every method",
+      /!\(e&&e\.__wispDeadline\)&&!\/MuxTaskEnded/.test(laBody), laBody.slice(0, 70));
 
     /* the java stream: open first, dial only once the first frame says ping or join */
     const fwd = js.indexOf("async forward(A,__onFail,__onDone){");
