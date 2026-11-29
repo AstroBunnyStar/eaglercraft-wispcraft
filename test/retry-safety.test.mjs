@@ -118,6 +118,44 @@ test("the sign-in poll waits out a relay stall instead of ending the sign-in", (
   assert.match(poll, /device_code:g/, "the same device code is re-sent");
 });
 
+test("the account chain retries a relay fault through a rebuilt multiplexor", async () => {
+  const at = js.indexOf("async function __authRetry(");
+  const end = js.indexOf("const UA=", at);
+  assert.ok(at > 0 && end > at, "__authRetry must be in the bundle");
+  const helper = js.slice(at, end);
+
+  const run = (fetchImpl) => {
+    const calls = [];
+    let repairs = 0;
+    const ctx = {
+      LA: (url, init) => { calls.push(String(url)); return fetchImpl(calls.length); },
+      A: { repairRelay: () => { repairs++; return Promise.resolve(); } },
+      Promise, String, Error, setTimeout: (fn) => { queueMicrotask(fn); return 0; },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(`${helper}\nglobalThis.__r = __authRetry;`, ctx);
+    return { r: ctx.__r, calls, repairs: () => repairs };
+  };
+
+  {
+    const h = run((n) => (n === 1 ? Promise.reject(new Error('... "tls handshake eof" ...')) : Promise.resolve({ ok: true })));
+    assert.deepEqual(await h.r("https://user.auth.xboxlive.com/user/authenticate", { method: "POST" }), { ok: true });
+    assert.equal(h.calls.length, 2);
+    assert.equal(h.repairs(), 1, "the retry must rebuild the multiplexor first");
+  }
+  {
+    const h = run(() => Promise.reject(new Error("xsts error: 2148916233")));
+    await assert.rejects(h.r("https://xsts.auth.xboxlive.com/xsts/authorize", {}), /xsts error/);
+    assert.equal(h.calls.length, 1, "an XSTS refusal is not a relay fault");
+    assert.equal(h.repairs(), 0);
+  }
+  {
+    const h = run(() => Promise.reject(new Error("Wispcraft relay timeout")));
+    await assert.rejects(h.r("https://api.minecraftservices.com/minecraft/profile", {}), /relay timeout/);
+    assert.equal(h.calls.length, 6, `tried ${h.calls.length} times (first call plus five retries)`);
+  }
+});
+
 test("an unexplained failure is not retried", async () => {
   const h = harness(() => Promise.reject(new Error("HTTP 500 from the relay")));
   await assert.rejects(h.la(JOIN, { method: "POST", body: "{}" }), /HTTP 500/);
