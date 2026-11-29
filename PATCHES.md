@@ -524,6 +524,28 @@ call heal the same way the launcher's own fetch always did. Before that last pat
 the retry never ran: the request died in about 40 ms with `tls handshake eof` while the very next
 call through a rebuilt multiplexor succeeded.
 
+### A deadline must not submit a join twice (2026-11-29)
+
+The 20 s deadline above made that retry unconditional, and a timeout is not proof the request was
+never delivered - it may have arrived with only the answer lost. Retrying every method could post
+`session/minecraft/join` a second time, or ask Microsoft for a second device code while the first was
+still on screen.
+
+A retry now runs only when repeating the request cannot create anything:
+
+- `GET`/`HEAD` after a deadline. The deadline error carries `__wispDeadline`, so it is told apart
+  from a relay fault instead of being matched by message text;
+- the device-code **poll** (`POST .../oauth2/v2.0/token` whose body carries
+  `grant_type=...device_code`) - it re-sends the code Microsoft already issued, and it is the
+  request that actually needs the retry, since a stall there used to kill the sign-in;
+- any method when the failure came from a dropped multiplexor or a failed TLS handshake, because
+  nothing was sent: `MuxTaskEnded`, `Multiplexor task ended`, `tls handshake eof`, `UnexpectedEof`.
+
+Everything else - the device-code request itself, the join, a refresh-token grant - reports the
+timeout to its caller and is never re-sent. `test/retry-safety.test.mjs` runs the bundle's own fetch
+with a deadline it fires on demand, and pins the join, the code request, the poll, a GET and a
+dropped handshake.
+
 ## Joining a Java server without touching its entry
 
 Three separate things had to line up, and each one was measured before it was believed:

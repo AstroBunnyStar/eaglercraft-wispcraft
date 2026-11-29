@@ -1,0 +1,116 @@
+/**
+ * A relayed request that hits the 20 s deadline may already have been delivered, so repeating it is
+ * only safe when a repeat cannot create anything: GET/HEAD, or the device-code poll, which re-sends
+ * the same `device_code` Microsoft already handed out.
+ *
+ * These cases pin the boundary:
+ *   - the session join (POST) is sent ONCE and the timeout is reported;
+ *   - the device-code request (POST) is sent ONCE, so a second code is never requested;
+ *   - the device-code poll (POST, same code) is retried, so a stall does not kill the sign-in;
+ *   - a GET is retried;
+ *   - a POST that died in the TLS handshake is retried for every method, because nothing was sent.
+ *
+ * The bundle's relay fetch is cut out of wispcraft.js and run in a vm with a fake client and a
+ * deadline that fires on demand. Run with: node --test
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+const js = fs.readFileSync("wispcraft.js", "utf8");
+const start = js.indexOf("async function LA(A,I){");
+const end = js.indexOf("const UA=", start);
+if (start < 0 || end < 0) throw new Error("could not extract the relay fetch");
+const relayFetch = js.slice(start, end);
+
+const DEVICECODE = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
+const TOKEN = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+const JOIN = "https://sessionserver.mojang.com/session/minecraft/join";
+const POLL_BODY =
+  "client_id=x&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code&device_code=ABC";
+const CODE_BODY = "client_id=x&scope=XboxLive.signin+offline_access";
+
+/* the deadline's setTimeout is captured instead of waiting 20 s; nothing else in the fetch uses it */
+function harness(fetchImpl) {
+  const calls = [];
+  const timers = [];
+  const ctx = {
+    SA: Promise.resolve(),
+    KA: {
+      fetch: (url, init) => {
+        calls.push({ url: String(url), init });
+        return fetchImpl(String(url), init, calls.length);
+      },
+    },
+    Promise, String, Error, JSON, URLSearchParams, Object, Array, console,
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${relayFetch}\nglobalThis.__la = LA;`, ctx);
+  return {
+    la: ctx.__la,
+    calls,
+    fireDeadline() { const fn = timers.pop(); if (!fn) throw new Error("no deadline was armed"); fn(); },
+  };
+}
+
+const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
+
+test("a timed-out session join is sent once and reported", async () => {
+  const h = harness(() => new Promise(() => {}));
+  const p = h.la(JOIN, { method: "POST", body: "{}" });
+  await flush();
+  h.fireDeadline();
+  await assert.rejects(p, /Wispcraft relay timeout/);
+  assert.equal(h.calls.length, 1, `sent ${h.calls.length} times`);
+});
+
+test("a timed-out device-code request is sent once, so no second code exists", async () => {
+  const h = harness(() => new Promise(() => {}));
+  const p = h.la(DEVICECODE, { method: "POST", body: CODE_BODY });
+  await flush();
+  h.fireDeadline();
+  await assert.rejects(p, /Wispcraft relay timeout/);
+  assert.equal(h.calls.length, 1, `sent ${h.calls.length} times`);
+});
+
+test("the device-code poll repeats the same code instead of dying with the relay", async () => {
+  const h = harness((url, init, n) => (n === 1 ? new Promise(() => {}) : Promise.resolve({ ok: true, n })));
+  const p = h.la(TOKEN, { method: "POST", body: POLL_BODY });
+  await flush();
+  h.fireDeadline();
+  const res = await p;
+  assert.equal(res.ok, true);
+  assert.equal(h.calls.length, 2, `sent ${h.calls.length} times`);
+  assert.equal(h.calls[0].init.body, h.calls[1].init.body, "the poll must repeat the same body");
+});
+
+test("a GET is retried after the deadline", async () => {
+  const h = harness((url, init, n) => (n === 1 ? new Promise(() => {}) : Promise.resolve({ ok: true, n })));
+  const p = h.la("https://api.minecraftservices.com/minecraft/profile", {});
+  await flush();
+  h.fireDeadline();
+  const res = await p;
+  assert.equal(res.ok, true);
+  assert.equal(h.calls.length, 2, `sent ${h.calls.length} times`);
+});
+
+test("a POST the relay dropped in the handshake is retried, because nothing was sent", async () => {
+  const h = harness((url, init, n) => {
+    if (n === 1) {
+      return Promise.reject(new Error('Hyper client: hyper_util::client::legacy::Error(Connect, Io(Custom { kind: UnexpectedEof, error: "tls handshake eof" }))'));
+    }
+    return Promise.resolve({ ok: true, n });
+  });
+  const res = await h.la(JOIN, { method: "POST", body: "{}" });
+  assert.equal(res.ok, true);
+  assert.equal(h.calls.length, 2, `sent ${h.calls.length} times`);
+});
+
+test("an unexplained failure is not retried", async () => {
+  const h = harness(() => Promise.reject(new Error("HTTP 500 from the relay")));
+  await assert.rejects(h.la(JOIN, { method: "POST", body: "{}" }), /HTTP 500/);
+  assert.equal(h.calls.length, 1, `sent ${h.calls.length} times`);
+});
