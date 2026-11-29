@@ -720,7 +720,7 @@ const PLAIN_FETCH =
     : null;
 const HEALED_FETCH = PLAIN_FETCH
   ? `${HEAL_HEAD}var t,p=new Promise(function(_,j){${DEADLINE_NEW}});` +
-    `try{return await Promise.race([${repairMatch[3]}.fetch(A,I),p])}finally{clearTimeout(t)}};` +
+    `try{return await Promise.race([(async function(){await ${repairMatch[2]};return await ${repairMatch[3]}.fetch(A,I)})(),p])}finally{clearTimeout(t)}};` +
     `${REPEAT_GUARD}try{return await __f()}catch(e){var m=String((e&&e.message)||e);` +
     `if(e&&e.__wispDeadline&&!__safe)throw e;` +
     `if(!(e&&e.__wispDeadline)&&!${RETRY_SENT}.test(m))throw e;` +
@@ -816,6 +816,30 @@ if (js.includes("__authRetry(")) {
   lines.push(`[fix]  ${rewired} account-chain calls retry a relay fault with a rebuilt multiplexor`);
 } else {
   lines.push("[skip] account chain: the client id anchor was not found");
+}
+
+// ---------------------------------------------------------------- patch 16: a wedged relay fails, it does not hang
+// `LA` awaited the mux-ready promise (`SA`) BEFORE the 20 s race, so when a relay never finished
+// connecting - which is what repeated `switchRelay` calls left behind - every request waited on that
+// promise forever: no deadline, no repair, no error, and the sign-in sat on "xbl:1" indefinitely.
+// The readiness wait is now inside the race, so a relay that does not come up is a timeout like any
+// other, and the existing retry rebuilds the multiplexor once before giving up.
+const READY_WAIT_OLD = "async function ";
+const READY_OUTER_OLD = "{await SA;var __f=async function(){";
+const READY_OUTER_NEW = "{var __f=async function(){";
+const READY_RACE_OLD = `try{return await Promise.race([${repairMatch ? repairMatch[3] : "KA"}.fetch(A,I),p])}`;
+const READY_RACE_NEW =
+  `try{return await Promise.race([(async function(){await SA;return await ${repairMatch ? repairMatch[3] : "KA"}.fetch(A,I)})(),p])}`;
+
+if (js.includes("(async function(){await SA;return await") && !js.includes(";await SA;var __f=async function")) {
+  lines.push("[ok]   a relay that never comes up times out instead of hanging the request");
+} else if (js.includes(READY_OUTER_OLD) && js.includes(READY_RACE_OLD)) {
+  js = js.split(READY_OUTER_OLD).join(READY_OUTER_NEW);
+  js = js.split(READY_RACE_OLD).join(READY_RACE_NEW);
+  changed++;
+  lines.push("[fix]  the mux-ready wait is inside the request deadline, so a wedged relay fails");
+} else {
+  lines.push("[skip] mux-ready wait: the relay fetch was not in the expected shape");
 }
 
 // ---------------------------------------------------------------- validate before writing
