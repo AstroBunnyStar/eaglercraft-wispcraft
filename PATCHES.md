@@ -87,6 +87,13 @@ every launch, because the probe is the wrong tool for choosing the first relay:
   player will actually join, so "always take the fastest" would still re-rank on noise and throw
   away a relay the player chose on purpose.
 
+**Moved to `7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net` on 2026-11-29.** Measured from the
+player's machine: `tools/probe-relay.mjs` carried a stream in **955 ms** (exit 0), a captured
+ClientHello replayed through it got a **ServerHello** from `sessionserver.mojang.com`,
+`login.microsoftonline.com` and `user.auth.xboxlive.com`, and the launcher's own reach test answered
+`example.com:80` in **533 ms**. The previous default (`truffled.lol`) still worked but failed the
+Xbox Live hop with `tls handshake eof`, which is what kept the sign-in from completing.
+
 **Moved off `us-east.wisp.q13x.com` on 2026-11-18.** That relay stopped carrying traffic for
 everyone at once, not just for one network: the scheduled `relay.yml` run failed with
 `DOWN 922 ms  wss://us-east.wisp.q13x.com/` on GitHub's westus2 runner while 18 of 22 relays
