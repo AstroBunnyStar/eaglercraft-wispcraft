@@ -595,8 +595,9 @@ prints the line above; a worker spawned from the client's own worker bootstrap
 (`window.__eaglerWasmServerWorkerBootstrapURL`, 9.48 MB, through the patched `Worker`) answers
 `worker: the client has no join helper in this context`, and neither of the client's worker scripts
 (that one, and the 19 KB TeaVM loader) contains `session/minecraft/join` at all. The join code lives
-only in the page's copy, which is why the page's line is the one a real login prints. That runs `__joinProbe()` once: the real helper, the
-real endpoint, and a body Mojang can only refuse
+only in the page's copy, which is why the page's line is the one a real login prints.
+
+The call runs `__joinProbe()` once: the real helper, the real endpoint, and a body Mojang can only refuse
 (`accessToken:"probe"`, `serverId:"-1"`, an all-zero profile). Nothing is joined and no session is
 recorded - the reply is a 403 (or a 429 if the endpoint is being hammered). The printed lines are the
 one above plus whatever the answer was. The probe is published on the global of whichever context
