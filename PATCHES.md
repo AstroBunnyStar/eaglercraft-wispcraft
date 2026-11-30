@@ -501,36 +501,43 @@ request was never served; patch 19 gives the worker the same list (`Wispcraft re
 `MuxTaskEnded`, `Multiplexor task ended`, `tls handshake eof`, `UnexpectedEof`). An answer is now
 delivered the first time it arrives.
 
-### The session join is retried inside the login window (2026-11-30)
+### Where an online-mode login dies (2026-11-30)
 
 Hypixel is the first online-mode server this client has been pointed at, and it fails in a way no
-other server does: the connection reaches the server, gets an Encryption Request, and then dies with
-no Minecraft message at all. Measured with a raw 1.8 probe (`.tmp/mc-login-probe.mjs`) that speaks
-the login and dumps every packet:
+other server does: the connection reaches the server, gets an Encryption Request, and then ends
+without a Minecraft message. A raw 1.8 probe (`.tmp/mc-login-probe.mjs`) that speaks the login and
+dumps every packet shows the server side is healthy:
 
 - direct to `mc.hypixel.net:25565`: `ENCRYPTION_REQUEST serverId=… key=162B token=4B` at 0.31 s,
-then EOF at 5.32 s;
+  then EOF at 5.32 s;
 - through the relay: the same request at 1.01 s, then the stream closes at 6.00 s.
 
-So the relay is not the problem and neither is the 1024-bit key: WebCrypto imports it (1024 bits,
-`AQAB`). Hypixel simply drops a login it has not heard from in about five seconds. The client only
-sends its Encryption Response *after* its session join succeeds, and that POST - the one call patch
-15 does not cover and patch 13 reported `[skip]` for - was failing on the first attempt. Measured in
-the live page: `window.wispcraft.fetchViaRelay(<join url>)` rejected in 211 ms with
+Both runs never answer the request: Hypixel drops an unanswered login after about five seconds. The
+relay therefore carries the login, and the 1024-bit key is not a problem either (WebCrypto imports
+it: 1024 bits, `AQAB`). The client answers the request only after it has recorded the session at
+Mojang, so the join POST is the step that decides the login - and through the same relay:
 
-```
-Hyper client: hyper_util::client::legacy::Error(Connect, Io(Custom { kind: UnexpectedEof,
-  error: "tls handshake eof" })) (client error (IO: … (tls handshake eof)))
-```
+- `window.wispcraft.fetchViaRelay("https://sessionserver.mojang.com/session/minecraft/join")`
+  rejects after 178-211 ms with
+  `Hyper client: hyper_util::client::legacy::Error(Connect, Io(Custom { kind: UnexpectedEof, error: "tls handshake eof" }))`;
+- the same relay fetch to `https://api.minecraftservices.com/minecraft/profile` answers **401 in
+  625 ms**;
+- a plain TLS client through the same relay reaches the join endpoint (**403** for a dummy token, in
+  989 ms).
 
-and the client turns that into *"Failed to log in: Could not reach Minecraft session
-authentication. Check the Wisp endpoint and reconnect."* - the player-visible refusal behind the
-Hypixel drop, while an earlier attempt ended on the other screen, *"Relay WebSocket disconnected:
-closed normally without a server reason (code 1000)"*, because Hypixel had already closed the
-connection and the relay then ended the socket.
+So the relay's egress is fine, the account is fine, and the client's bundled TLS stack cannot
+complete a handshake with this one host. Player-visible, that is *"Failed to log in: Could not reach
+Minecraft session authentication. Check the Wisp endpoint and reconnect."* (raised by the wasm
+client, not by the page), or *"Relay WebSocket disconnected: closed normally without a server reason
+(code 1000)"* when Hypixel's five-second close arrives first. A joined attempt now runs about
+2 m 15 s before the client gives up.
 
-Patch 20 retries that POST for the same four faults, four times, 300 ms apart - short enough to stay
-inside Hypixel's window - and repairs the multiplexor between attempts like the account chain does.
+Patch 20 retries the join POST for the four transport faults (four attempts, 300 ms apart, with a
+multiplexor repair between them) and patch 19 gives the worker the same narrow list, so a transient
+relay drop no longer ends a login. That does not unblock Hypixel by itself: the failure above repeats
+on every attempt. What would is a transport that does not route `sessionserver.mojang.com` through
+the bundle's TLS client - a relay that performs the request itself, or a bundle whose TLS stack
+completes this handshake.
 
 ## Session join through the relay
 
