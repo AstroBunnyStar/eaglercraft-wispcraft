@@ -580,14 +580,22 @@ page's `Worker` wrapper writes what it posts into the launcher's log. The body i
 only, never by content: it carries the access token.
 
 ### Checking the transport without logging in
-The same line can be asked for at any time from the launcher's console:
+The bundle is evaluated twice - once by the page, once by any worker the preamble is prepended to -
+so every line ends with the copy that printed it: `(the page copy)` or `(the worker copy)`.
 
 ```js
-await window.wispcraftJoinCheck()   // "ok, status 0"
+await window.wispcraftJoinCheck()           // "page: ok, status 0" (the page's copy)
+await window.wispcraftJoinCheck("worker")   // asks the copy the client's worker runs
+await window.wispcraftJoinCheck("both")     // "page: ...\nworker: ..."
 ```
 
 It works as soon as the page's script has run - no login, no boot, no server selected - because the
-page's own copy of the bundle holds the helper. That runs `__joinProbe()` once: the real helper, the
+page's own copy of the bundle holds the helper. Measured on the built page: the page copy answers and
+prints the line above; a worker spawned from the client's own worker bootstrap
+(`window.__eaglerWasmServerWorkerBootstrapURL`, 9.48 MB, through the patched `Worker`) answers
+`worker: the client has no join helper in this context`, and neither of the client's worker scripts
+(that one, and the 19 KB TeaVM loader) contains `session/minecraft/join` at all. The join code lives
+only in the page's copy, which is why the page's line is the one a real login prints. That runs `__joinProbe()` once: the real helper, the
 real endpoint, and a body Mojang can only refuse
 (`accessToken:"probe"`, `serverId:"-1"`, an all-zero profile). Nothing is joined and no session is
 recorded - the reply is a 403 (or a 429 if the endpoint is being hammered). The printed lines are the
