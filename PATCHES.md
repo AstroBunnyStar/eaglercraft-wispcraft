@@ -471,6 +471,16 @@ Tradeoffs, in order of importance:
 - it also changes what servers receive: the player now wears the custom skin instead of a preset,
   which is the intent for an account that owns that skin.
 
+### A request the relay did not serve is retried (2026-11-29)
+
+The page's `window.fetch` shim handed a CORS-blocked URL to the relay exactly once. Every handshake
+that failed — an edge closing the connection, a mux that died mid-request — became a failed join or a
+failed sign-in, even though the next attempt usually works: measured on the player's machine, one
+`POST /session/minecraft/join` returned 403 (served) while the next two eof'd in under 200 ms each,
+and `GET hasJoined` alternated the same way. Patch 17 retries the faults that prove the request was
+not served (`tls handshake eof`, `MuxTaskEnded`, `Wispcraft relay timeout`, `UnexpectedEof`), bounded
+at six attempts with the same body, so one bad handshake no longer ends a join.
+
 ## Session join through the relay
 
 `sessionserver.mojang.com/session/minecraft/join` sends no CORS headers, so a page cannot POST to it

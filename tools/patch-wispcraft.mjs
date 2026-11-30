@@ -842,6 +842,24 @@ if (js.includes("(async function(){await SA;return await") && !js.includes(";awa
   lines.push("[skip] mux-ready wait: the relay fetch was not in the expected shape");
 }
 
+// ---------------------------------------------------------------- patch 17: a join retries a relay fault
+// The page's fetch shim handed a CORS-blocked URL to the relay exactly once, so a handshake that
+// failed (an edge closing it, a mux that died mid-request) became a failed join or a failed sign-in
+// even though the very next attempt usually works. Every request the shim makes now retries the
+// faults that prove the request was not served, bounded, with the same body.
+const SHIM_OLD = 'window.fetch=async function(A,I){try{return await vI(A,I)}catch(g){return await LA(""+A,I)}}';
+const SHIM_NEW = 'window.fetch=async function(A,I){var __u=""+A,__n=0;try{return await vI(A,I)}catch(__e){}for(;;){try{return await LA(__u,I)}catch(__f){var __m=String(__f&&__f.message||__f);if(!/Wispcraft relay timeout|MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m)||++__n>6)throw __f;await new Promise(function(__r){setTimeout(__r,300)})}}}';
+
+if (js.includes(SHIM_NEW)) {
+  lines.push("[ok]   a request the relay did not serve is retried instead of failing the join");
+} else if (js.includes(SHIM_OLD)) {
+  js = js.split(SHIM_OLD).join(SHIM_NEW);
+  changed++;
+  lines.push("[fix]  the fetch shim retries a relay fault, so one bad handshake no longer fails a join");
+} else {
+  lines.push("[skip] fetch shim: not in the expected shape");
+}
+
 // ---------------------------------------------------------------- validate before writing
 if (!fatal && changed) {
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wispcraft-patch-")), "check.js");
