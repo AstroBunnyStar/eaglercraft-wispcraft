@@ -914,30 +914,46 @@ const WORKER_PREAMBLE = WORKER_PREAMBLE_V2.replace(
 
 /* Defined at the top level of the wrapper, not inside a constructor: it must answer before the client
    has created its worker, and the page's own copy of the bundle answers it directly. */
-const JOIN_CHECK_HOOK = `  /* window.wispcraftJoinCheck(): run the join helper once with a throwaway body, so the transport line
-     can be read without logging in. The page's own copy answers directly; the worker's is asked. */
-  window.wispcraftJoinCheck = function () {
-    if (typeof window.wispcraftJoinProbe === "function") return Promise.resolve(window.wispcraftJoinProbe());
+const JOIN_CHECK_HOOK = `  /* window.wispcraftJoinCheck(which): run the join helper once with a throwaway body, so the transport
+     line can be read without logging in. "page" asks this page's copy, "worker" asks the copy the
+     client's wasm worker runs (the one that performs the login), "both" asks each, "auto" prefers the
+     page. The answer always says which copy answered. */
+  window.wispcraftJoinCheck = function (which) {
+    var mode = which === "worker" || which === "page" || which === "both" ? which : "auto";
+    var pageProbe = typeof window.wispcraftJoinProbe === "function" ? window.wispcraftJoinProbe : null;
     var w = window.wispcraftWorker;
-    if (!w) return Promise.resolve("no client worker yet");
-    return new Promise(function (resolve) {
-      var settled = false;
-      var on = function (e) {
-        var d = e.data;
-        if (settled || !d || typeof d.__wispcraftJoinProbeDone !== "string") return;
-        settled = true;
-        try { w.removeEventListener("message", on); } catch (_) {}
-        resolve(d.__wispcraftJoinProbeDone);
-      };
-      try { w.addEventListener("message", on); w.postMessage({ __wispcraftJoinProbe: 1 }); }
-      catch (err) { resolve("could not ask the client worker: " + err); return; }
-      setTimeout(function () {
-        if (settled) return;
-        settled = true;
-        try { w.removeEventListener("message", on); } catch (_) {}
-        resolve("the client worker did not answer");
-      }, 8000);
-    });
+    var askPage = function () {
+      if (!pageProbe) return Promise.resolve("page: this copy has no join helper");
+      return Promise.resolve()
+        .then(function () { return pageProbe(); })
+        .then(function (r) { return "page: " + r; },
+          function (e) { return "page: failed: " + String((e && e.message) || e); });
+    };
+    var askWorker = function () {
+      if (!w) return Promise.resolve("worker: no client worker yet - start the client first");
+      return new Promise(function (resolve) {
+        var settled = false;
+        var on = function (e) {
+          var d = e.data;
+          if (settled || !d || typeof d.__wispcraftJoinProbeDone !== "string") return;
+          settled = true;
+          try { w.removeEventListener("message", on); } catch (_) {}
+          resolve("worker: " + d.__wispcraftJoinProbeDone);
+        };
+        try { w.addEventListener("message", on); w.postMessage({ __wispcraftJoinProbe: 1 }); }
+        catch (err) { resolve("worker: could not ask it: " + err); return; }
+        setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          try { w.removeEventListener("message", on); } catch (_) {}
+          resolve("worker: no answer from it");
+        }, 8000);
+      });
+    };
+    if (mode === "page") return askPage();
+    if (mode === "worker") return askWorker();
+    if (mode === "both") return Promise.all([askPage(), askWorker()]).then(function (r) { return r.join("\\n"); });
+    return pageProbe ? askPage() : askWorker();
   };
 `;
 
@@ -1012,11 +1028,21 @@ if (js.includes(OLD_HOOK_HEAD)) {
     lines.push("[fix]  the join probe hook leaves the worker constructor");
   }
 }
-if (!js.includes("  window.wispcraftJoinCheck = function () {") && js.includes("  function readBlob(u)")) {
-  js = js.split("  function readBlob(u)").join(JOIN_CHECK_HOOK + "  function readBlob(u)");
-  changed++;
-  lines.push("[fix]  the page can probe the join before any worker exists");
+const HOOK_START = "  /* window.wispcraftJoinCheck";
+const bladeAt = js.indexOf("  function readBlob(u)");
+const hookAt2 = js.indexOf(HOOK_START);
+if (bladeAt > 0) {
+  if (hookAt2 >= 0 && hookAt2 < bladeAt && !js.startsWith(JOIN_CHECK_HOOK, hookAt2)) {
+    js = js.slice(0, hookAt2) + JOIN_CHECK_HOOK + js.slice(bladeAt);
+    changed++;
+    lines.push("[fix]  the join probe names its copy and can ask the worker");
+  } else if (hookAt2 < 0) {
+    js = js.slice(0, bladeAt) + JOIN_CHECK_HOOK + js.slice(bladeAt);
+    changed++;
+    lines.push("[fix]  the page can probe the join before any worker exists");
+  }
 }
+
 if (!js.includes('typeof d.__wispcraftNote === "string"') && js.includes("    if (!worker) worker = new RealWorker(url, opts);")) {
   js = js.split("    if (!worker) worker = new RealWorker(url, opts);").join(
     "    if (!worker) worker = new RealWorker(url, opts);\n" +
@@ -1075,12 +1101,19 @@ const JOIN_RETRY_HELPER =
 /* The line the launcher log gets. `window.wispcraftNote` is the launcher's log; the worker has no
    window, so it goes through `self.wispcraft.note` (patch 18's preamble), which posts it to the page.
    The body's length is reported instead of its content: the body carries the access token. */
+/* The bundle is evaluated twice - once by the page, once by the wasm worker - so a line that does not
+   say which copy printed it cannot prove which copy joined. `document` exists only in the page. */
+const JOIN_WHERE =
+  'function __joinWhere(){try{return typeof document!=="undefined"?"the page copy":"the worker copy"}' +
+  'catch(e){return "an unknown copy"}}';
 const JOIN_NOTE =
+  JOIN_WHERE +
   'function __joinNote(__t){try{' +
+  'var __m=__t+" ("+__joinWhere()+")";' +
   'var __n=(typeof window!=="undefined"&&window.wispcraftNote)||' +
   '(typeof self!=="undefined"&&self.wispcraft&&typeof self.wispcraft.note==="function"&&self.wispcraft.note);' +
-  'if(typeof __n==="function")__n(__t);' +
-  'else if(typeof console!=="undefined")console.log("[wispcraft] "+__t)}catch(e){}}';
+  'if(typeof __n==="function")__n(__m);' +
+  'else if(typeof console!=="undefined")console.log("[wispcraft] "+__m)}catch(e){}}';
 const JOIN_SEND = joinFetchName
   ? 'function __joinSend(__u,__i){' +
     'var __o={method:(__i&&__i.method)||"POST"},__b=__i&&__i.body;' +
@@ -1116,8 +1149,11 @@ if (js.includes(JOIN_RETRY_HELPER)) {
 }
 const authAt = js.indexOf(AUTH_ANCHOR);
 const helperAt = (() => {
-  const n = js.indexOf("function __joinNote(");
-  return n >= 0 ? n : js.indexOf("function __joinSend(");
+  for (const head of ["function __joinWhere(", "function __joinNote(", "function __joinSend("]) {
+    const n = js.indexOf(head);
+    if (n >= 0) return n;
+  }
+  return -1;
 })();
 if (JOIN_BLOCK && authAt > 0) {
   if (helperAt >= 0 && authAt > helperAt && !js.startsWith(JOIN_BLOCK, helperAt)) {

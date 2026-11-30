@@ -168,9 +168,11 @@ test("the account chain retries a relay fault through a rebuilt multiplexor", as
    while the same relay carries the same request from Node. It leaves through the page's own fetch,
    which speaks on Chrome's TLS stack. */
 function joinHelper() {
-  /* the note helper is spliced in front of the join helper, so both come out of this slice */
-  const at = js.indexOf("function __joinNote(");
-  assert.ok(at > 0, "__joinNote must be in the bundle");
+  /* the where/note helpers, the send helper and the probe are spliced in front of the join, so the
+     whole region comes out of this slice */
+  let at = js.indexOf("function __joinWhere(");
+  if (at < 0) at = js.indexOf("function __joinNote(");
+  assert.ok(at > 0, "the join helpers must be in the bundle");
   return js.slice(at, js.indexOf("const UA=", at));
 }
 
@@ -181,6 +183,8 @@ function joinHarness(fetchImpl) {
   const browser = [], relay = [], notes = [];
   const ctx = {
     TextEncoder, TextDecoder, Promise, String, Object, Uint8Array,
+    /* a page: `document` is what tells the two copies of the bundle apart */
+    document: {},
     window: { wispcraftNote: (m) => notes.push(String(m)) },
     vI: (url, init) => { browser.push({ url, init }); return fetchImpl(); },
     LA: (url, init) => { relay.push({ url, init }); return Promise.resolve({ ok: true, status: 204 }); },
@@ -228,10 +232,30 @@ test("the join can be probed once without a login", async () => {
   assert.equal(sent.accessToken, "probe", "the probe body must carry no real token");
   assert.equal(sent.serverId, "-1", "and no session worth joining");
   assert.match(h.notes[0], /session join via the browser TLS/, "the probe prints the transport line");
+  assert.match(h.notes[0], /\(the page copy\)$/, "and says which copy of the bundle printed it");
+});
+
+test("a line printed by the worker's copy says so", async () => {
+  const notes = [];
+  const ctx = {
+    TextEncoder, TextDecoder, Promise, String, Object, Uint8Array,
+    /* a worker: no document, and no window for the note to reach */
+    self: { wispcraft: { note: (m) => notes.push(String(m)) } },
+    vI: () => Promise.resolve({ type: "opaque", status: 0 }),
+    LA: () => Promise.resolve({ ok: true, status: 204 }),
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${joinHelper()}\nglobalThis.__p = __joinProbe;`, ctx);
+  assert.equal(typeof ctx.self.wispcraftJoinProbe, "function", "the worker's own global gets the probe");
+  assert.equal(await ctx.__p(), "ok, status 0");
+  assert.match(notes[0], /\(the worker copy\)$/, "a worker line is labelled as the worker's");
 });
 
 test("the page hook and the worker channel for the probe are in the bundle", () => {
   assert.match(js, /window\.wispcraftJoinCheck = function/, "window.wispcraftJoinCheck drives it");
+  assert.match(js, /which === "worker"/, "it can be aimed at the worker's copy");
+  assert.match(js, /"worker: " \+ d\.__wispcraftJoinProbeDone/, "and names the worker in its answer");
+  assert.match(js, /typeof document!=="undefined"\?"the page copy":"the worker copy"/, "every line names its copy");
   assert.match(js, /__wispcraftJoinProbe: 1/, "the page asks the client");
   assert.match(js, /__wispcraftJoinProbeDone/, "the client answers");
   assert.match(js, /\).wispcraftJoinProbe=__joinProbe/, "the helper is published on its own global");
