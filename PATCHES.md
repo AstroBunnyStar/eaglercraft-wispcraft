@@ -566,6 +566,19 @@ One fallback stays: if the browser refuses the request, the join goes through `L
 relayed call as before. Nothing on the join path waits on a timer of its own, so the client answers
 the Encryption Request as soon as the join is away instead of spending the server's login window.
 
+Every join now says which transport carried it, in the launcher log:
+
+```
+[wispcraft] session join via the browser TLS: no-cors, no content-type, 148 byte body, reply opaque
+[wispcraft] session join via the relay: the browser fetch failed (<reason>)
+```
+
+The second line is what a fallback looks like - it is never silent, and the reason is the browser's
+own error. The login runs in the wasm worker, where `window.wispcraftNote` does not exist, so patch
+18's preamble also gives the worker a `wispcraft.note` that posts the line to the page, and the
+page's `Worker` wrapper writes what it posts into the launcher's log. The body is reported by size
+only, never by content: it carries the access token.
+
 ## Session join through the relay
 
 `sessionserver.mojang.com/session/minecraft/join` sends no CORS headers, so a page cannot **read a

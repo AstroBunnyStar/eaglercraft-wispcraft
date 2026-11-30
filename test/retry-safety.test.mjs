@@ -168,8 +168,9 @@ test("the account chain retries a relay fault through a rebuilt multiplexor", as
    while the same relay carries the same request from Node. It leaves through the page's own fetch,
    which speaks on Chrome's TLS stack. */
 function joinHelper() {
-  const at = js.indexOf("function __joinSend(");
-  assert.ok(at > 0, "__joinSend must be in the bundle");
+  /* the note helper is spliced in front of the join helper, so both come out of this slice */
+  const at = js.indexOf("function __joinNote(");
+  assert.ok(at > 0, "__joinNote must be in the bundle");
   return js.slice(at, js.indexOf("const UA=", at));
 }
 
@@ -177,15 +178,16 @@ const JOIN_BODY = JSON.stringify({ selectedProfile: "0123456789abcdef0123456789a
 const joinInit = () => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JOIN_BODY });
 
 function joinHarness(fetchImpl) {
-  const browser = [], relay = [];
+  const browser = [], relay = [], notes = [];
   const ctx = {
     TextEncoder, TextDecoder, Promise, String, Object, Uint8Array,
+    window: { wispcraftNote: (m) => notes.push(String(m)) },
     vI: (url, init) => { browser.push({ url, init }); return fetchImpl(); },
     LA: (url, init) => { relay.push({ url, init }); return Promise.resolve({ ok: true, status: 204 }); },
   };
   vm.createContext(ctx);
   vm.runInContext(`${joinHelper()}\nglobalThis.__s = __joinSend;`, ctx);
-  return { send: ctx.__s, browser, relay };
+  return { send: ctx.__s, browser, relay, notes };
 }
 
 test("the session join leaves through the browser's TLS, not the bundle's client", async () => {
@@ -198,6 +200,10 @@ test("the session join leaves through the browser's TLS, not the bundle's client
   assert.ok(h.browser[0].init.body instanceof Uint8Array, "the body must go as bytes, or Chrome invents text/plain");
   assert.equal(new TextDecoder().decode(h.browser[0].init.body), JOIN_BODY, "the same JSON body is sent");
   assert.equal(res.status, 0, "an opaque answer carries no readable status");
+  assert.equal(h.notes.length, 1, `logged ${h.notes.length} lines`);
+  assert.match(h.notes[0], /session join via the browser TLS/, "the log must name the transport that ran");
+  assert.match(h.notes[0], new RegExp(` ${JOIN_BODY.length} byte body`), "the body is reported by size, not content");
+  assert.doesNotMatch(h.notes[0], /accessToken|"t"/, "the token must never reach the log");
 });
 
 test("the join still reaches the relay when the browser refuses it", async () => {
@@ -207,6 +213,15 @@ test("the join still reaches the relay when the browser refuses it", async () =>
   assert.equal(h.relay[0].init.body, JOIN_BODY, "the fallback keeps the JSON body");
   assert.equal(h.relay[0].init.headers["Content-Type"], "application/json");
   assert.equal(res.status, 204);
+  assert.equal(h.notes.length, 1, `logged ${h.notes.length} lines`);
+  assert.match(h.notes[0], /session join via the relay: the browser fetch failed \(blocked\)/, "a fallback is never silent");
+});
+
+test("the worker can put a line in the launcher log", () => {
+  /* the login runs in the wasm worker, where `window.wispcraftNote` does not exist: the preamble gives
+     it `wispcraft.note`, and the page wrapper logs what the worker posts */
+  assert.match(js, /w\.note=function\(t\)\{try\{self\.postMessage\(\{__wispcraftNote:/, "the worker needs a note channel");
+  assert.match(js, /typeof d\.__wispcraftNote === "string"/, "the page must log the worker's line");
 });
 
 test("nothing on the join path waits in a loop that could outlast the login window", () => {
