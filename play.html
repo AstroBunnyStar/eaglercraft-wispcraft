@@ -2,6 +2,37 @@
 <html style="width:100%;height:100%;background-color:black;">
 <head>
 <script type="text/javascript">
+/* wispcraft patch 18: the wasm worker reads globalThis.wispcraft.authstore for the join. */
+(function(){
+  var RealWorker = window.Worker;
+  if (!RealWorker) return;
+  var PREAMBLE = "(function(){try{\nvar w=self.wispcraft=self.wispcraft||{};\nw.__acct=null;w.__url=\"\";\ntry{Object.defineProperty(w,\"authstore\",{configurable:true,get:function(){return w.__acct||undefined;}});}catch(e){w.authstore=null;}\ntry{Object.defineProperty(w,\"wispUrl\",{configurable:true,get:function(){return w.__url;}});}catch(e){}\nself.addEventListener(\"message\",function(e){var d=e.data;if(d&&d.__wispcraftAccount){w.__acct=d.__wispcraftAccount.authstore||null;w.__url=d.__wispcraftAccount.wispUrl||\"\";}});\nsetTimeout(function(){try{\nvar inner=self.fetch;if(typeof inner!==\"function\")return;\nself.fetch=function(i,o){var n=0;var go=function(){return inner.call(self,i,o).catch(function(e){if(n++>6)throw e;return new Promise(function(r){setTimeout(r,300)}).then(go);});};return go();};\n}catch(e){}},0);\n}catch(e){}})();\n";
+  function readBlob(u){ try { var x = new XMLHttpRequest(); x.open("GET", u, false); x.send(null); return x.responseText; } catch (e) { return null; } }
+  function account(){
+    var w = window.wispcraft, a = w && w.authstore;
+    if (!w) return null;
+    return {
+      wispUrl: String(w.wispUrl || ""),
+      authstore: a ? { yggToken: a.yggToken ? String(a.yggToken) : "", user: a.user ? { name: a.user.name, id: a.user.id } : null } : null
+    };
+  }
+  var Wrapped = function (url, opts) {
+    var worker = null;
+    try {
+      var text = (typeof url === "string" && url.slice(0, 5) === "blob:") ? readBlob(url) : null;
+      if (text && text.length > 1024) {
+        worker = new RealWorker(URL.createObjectURL(new Blob([PREAMBLE, text], { type: "text/javascript" })), opts);
+      }
+    } catch (e) { worker = null; }
+    if (!worker) worker = new RealWorker(url, opts);
+    var send = function () { try { var a = account(); if (a) worker.postMessage({ __wispcraftAccount: a }); } catch (e) {} };
+    send();
+    var n = 0, t = setInterval(function () { send(); if (++n > 120) clearInterval(t); }, 1000);
+    return worker;
+  };
+  Wrapped.prototype = RealWorker.prototype;
+  window.Worker = Wrapped;
+})();
 !function(A,I){"object"==typeof exports&&"undefined"!=typeof module?I(exports):"function"==typeof define&&define.amd?define(["exports"],I):I((A="undefined"!=typeof globalThis?globalThis:A||self).wispcraft={})}(this,function(A){"use strict";var I="undefined"!=typeof document?document.currentScript:null;
 /*!
     Copyright (c) 2023 Paul Miller (paulmillr.com)
