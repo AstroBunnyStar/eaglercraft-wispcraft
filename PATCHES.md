@@ -492,6 +492,46 @@ synchronously and started behind a preamble that defines `self.wispcraft` and ke
 page, and the worker's fetch retries a relay fault the way the page's shim does. After it, the same
 join went from the account refusal to a real login start at the server.
 
+### The worker retries transport faults only (2026-11-30)
+
+Patch 18 gave the worker's fetch a retry that covered every rejection, so a real answer - a 404
+profile, an XSTS refusal, a server that hung up because it did not like the login - was asked for
+seven times before the caller saw it. The page's shim already retried only the faults that prove the
+request was never served; patch 19 gives the worker the same list (`Wispcraft relay timeout`,
+`MuxTaskEnded`, `Multiplexor task ended`, `tls handshake eof`, `UnexpectedEof`). An answer is now
+delivered the first time it arrives.
+
+### The session join is retried inside the login window (2026-11-30)
+
+Hypixel is the first online-mode server this client has been pointed at, and it fails in a way no
+other server does: the connection reaches the server, gets an Encryption Request, and then dies with
+no Minecraft message at all. Measured with a raw 1.8 probe (`.tmp/mc-login-probe.mjs`) that speaks
+the login and dumps every packet:
+
+- direct to `mc.hypixel.net:25565`: `ENCRYPTION_REQUEST serverId=… key=162B token=4B` at 0.31 s,
+then EOF at 5.32 s;
+- through the relay: the same request at 1.01 s, then the stream closes at 6.00 s.
+
+So the relay is not the problem and neither is the 1024-bit key: WebCrypto imports it (1024 bits,
+`AQAB`). Hypixel simply drops a login it has not heard from in about five seconds. The client only
+sends its Encryption Response *after* its session join succeeds, and that POST - the one call patch
+15 does not cover and patch 13 reported `[skip]` for - was failing on the first attempt. Measured in
+the live page: `window.wispcraft.fetchViaRelay(<join url>)` rejected in 211 ms with
+
+```
+Hyper client: hyper_util::client::legacy::Error(Connect, Io(Custom { kind: UnexpectedEof,
+  error: "tls handshake eof" })) (client error (IO: … (tls handshake eof)))
+```
+
+and the client turns that into *"Failed to log in: Could not reach Minecraft session
+authentication. Check the Wisp endpoint and reconnect."* - the player-visible refusal behind the
+Hypixel drop, while an earlier attempt ended on the other screen, *"Relay WebSocket disconnected:
+closed normally without a server reason (code 1000)"*, because Hypixel had already closed the
+connection and the relay then ended the socket.
+
+Patch 20 retries that POST for the same four faults, four times, 300 ms apart - short enough to stay
+inside Hypixel's window - and repairs the multiplexor between attempts like the account chain does.
+
 ## Session join through the relay
 
 `sessionserver.mojang.com/session/minecraft/join` sends no CORS headers, so a page cannot POST to it

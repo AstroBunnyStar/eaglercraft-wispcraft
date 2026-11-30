@@ -868,6 +868,18 @@ if (js.includes(SHIM_NEW)) {
 // JavaScript the page can read synchronously, so the Worker constructor is wrapped to prepend a
 // preamble that defines `self.wispcraft` and keeps it fed from the page, and to give the worker's own
 // fetch the same bounded retry for a relay fault that the page's shim has.
+/* Patch 19: this retry is for a request the relay never served, not for every rejection. Patch 18
+   covered every rejection, so a real answer - a 404 profile, an XSTS refusal, a server that hung up
+   because it did not like the login - was asked for seven times before the caller saw it. The list
+   is the page shim's list (patch 17): the faults that prove nothing was sent. */
+const WORKER_RETRY_NEW =
+  "self.fetch=function(i,o){var n=0;var go=function(){return inner.call(self,i,o).catch(function(e){var m=String((e&&e.message)||e);" +
+  "if(n++>6||!/Wispcraft relay timeout|MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(m))throw e;" +
+  "return new Promise(function(r){setTimeout(r,300)}).then(go);});};return go();};";
+const WORKER_RETRY_OLD =
+  "self.fetch=function(i,o){var n=0;var go=function(){return inner.call(self,i,o).catch(function(e){if(n++>6)throw e;" +
+  "return new Promise(function(r){setTimeout(r,300)}).then(go);});};return go();};";
+
 const WORKER_PREAMBLE = `(function(){try{
 var w=self.wispcraft=self.wispcraft||{};
 w.__acct=null;w.__url="";
@@ -876,7 +888,7 @@ try{Object.defineProperty(w,"wispUrl",{configurable:true,get:function(){return w
 self.addEventListener("message",function(e){var d=e.data;if(d&&d.__wispcraftAccount){w.__acct=d.__wispcraftAccount.authstore||null;w.__url=d.__wispcraftAccount.wispUrl||"";}});
 setTimeout(function(){try{
 var inner=self.fetch;if(typeof inner!=="function")return;
-self.fetch=function(i,o){var n=0;var go=function(){return inner.call(self,i,o).catch(function(e){if(n++>6)throw e;return new Promise(function(r){setTimeout(r,300)}).then(go);});};return go();};
+${WORKER_RETRY_NEW}
 }catch(e){}},0);
 }catch(e){}})();
 `;
@@ -922,6 +934,47 @@ if (js.includes("w.__acct=d.__wispcraftAccount.authstore||null")) {
   lines.push("[fix]  the wasm worker is given the signed-in account and a fetch that retries a relay fault");
 } else {
   lines.push("[skip] worker account hand-off: the bundle does not start as expected");
+}
+
+// ---------------------------------------------------------------- patch 19: the worker retries transport faults only
+// Patch 18's worker fetch repeated every rejection. The page's shim already retries only the faults
+// that prove the relay never served the request; the worker now matches it, so an answer - even a
+// refusal - reaches the caller the first time.
+if (js.includes(WORKER_RETRY_NEW)) {
+  lines.push("[ok]   the worker's retry covers a relay fault, not every rejection");
+} else if (js.includes(WORKER_RETRY_OLD)) {
+  js = js.split(WORKER_RETRY_OLD).join(WORKER_RETRY_NEW);
+  changed++;
+  lines.push("[fix]  the worker's fetch retry no longer repeats a real answer");
+} else {
+  lines.push("[skip] worker retry: the patch-18 preamble was not in the expected shape");
+}
+
+// ---------------------------------------------------------------- patch 20: the session join is retried
+// Hypixel is online-mode: the client has to record the session at Mojang *before* it answers the
+// Encryption Request, because the server asks Mojang to confirm it the moment the answer arrives.
+// That POST is the one relayed call patch 15 does not cover, and patch 13 could not heal the helper
+// that makes it (`[skip] relay heal`), so a single `tls handshake eof` from the relay ends the login
+// with "Could not reach Minecraft session authentication" - measured live, first attempt, 211 ms.
+// Hypixel drops a login it has not heard from in about five seconds, so the retry is short: four
+// attempts, 300 ms apart, and only for the faults that prove the request was never served.
+const JOIN_HELPER =
+  'async function __joinRetry(__u,__i){for(var __n=0;;){try{return await LA(__u,__i)}catch(__e){' +
+  'var __m=String((__e&&__e.message)||__e);' +
+  'if(!/Wispcraft relay timeout|MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m)||++__n>4)throw __e;' +
+  'try{await A.repairRelay()}catch(_){}await new Promise(function(__r){setTimeout(__r,300)})}}}';
+const JOIN_CALL_OLD = 'await LA("https://sessionserver.mojang.com/session/minecraft/join"';
+const JOIN_CALL_NEW = 'await __joinRetry("https://sessionserver.mojang.com/session/minecraft/join"';
+
+if (js.includes(JOIN_HELPER) && js.includes(JOIN_CALL_NEW)) {
+  lines.push("[ok]   the session join retries a relay fault inside the login window");
+} else if (js.includes(AUTH_ANCHOR) && js.includes(JOIN_CALL_OLD)) {
+  js = js.replace(AUTH_ANCHOR, JOIN_HELPER + AUTH_ANCHOR);
+  js = js.split(JOIN_CALL_OLD).join(JOIN_CALL_NEW);
+  changed++;
+  lines.push("[fix]  the session join retries a relay fault instead of failing the login");
+} else {
+  lines.push("[skip] session join: the join call was not in the expected shape");
 }
 
 // ---------------------------------------------------------------- validate before writing
