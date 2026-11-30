@@ -187,7 +187,7 @@ function joinHarness(fetchImpl) {
   };
   vm.createContext(ctx);
   vm.runInContext(`${joinHelper()}\nglobalThis.__s = __joinSend;`, ctx);
-  return { send: ctx.__s, browser, relay, notes };
+  return { send: ctx.__s, probe: ctx.window.wispcraftJoinProbe, browser, relay, notes };
 }
 
 test("the session join leaves through the browser's TLS, not the bundle's client", async () => {
@@ -215,6 +215,26 @@ test("the join still reaches the relay when the browser refuses it", async () =>
   assert.equal(res.status, 204);
   assert.equal(h.notes.length, 1, `logged ${h.notes.length} lines`);
   assert.match(h.notes[0], /session join via the relay: the browser fetch failed \(blocked\)/, "a fallback is never silent");
+});
+
+test("the join can be probed once without a login", async () => {
+  const h = joinHarness(() => Promise.resolve({ type: "opaque", status: 0 }));
+  assert.equal(typeof h.probe, "function", "the helper must be published where the hook can find it");
+  const out = await h.probe();
+  assert.equal(out, "ok, status 0", "the probe reports what the join returned");
+  assert.equal(h.browser.length, 1, "one probe, through the browser");
+  assert.equal(h.relay.length, 0, "the probe must not fall back while the browser answers");
+  const sent = JSON.parse(new TextDecoder().decode(h.browser[0].init.body));
+  assert.equal(sent.accessToken, "probe", "the probe body must carry no real token");
+  assert.equal(sent.serverId, "-1", "and no session worth joining");
+  assert.match(h.notes[0], /session join via the browser TLS/, "the probe prints the transport line");
+});
+
+test("the page hook and the worker channel for the probe are in the bundle", () => {
+  assert.match(js, /window\.wispcraftJoinCheck = function/, "window.wispcraftJoinCheck drives it");
+  assert.match(js, /__wispcraftJoinProbe: 1/, "the page asks the client");
+  assert.match(js, /__wispcraftJoinProbeDone/, "the client answers");
+  assert.match(js, /\).wispcraftJoinProbe=__joinProbe/, "the helper is published on its own global");
 });
 
 test("the worker can put a line in the launcher log", () => {

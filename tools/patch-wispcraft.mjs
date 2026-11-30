@@ -895,9 +895,21 @@ ${WORKER_RETRY_NEW}
 
 /* The join reports which transport it used, and it runs in this worker: `window.wispcraftNote` is the
    launcher log, so the worker's `wispcraft.note` posts the line to the page, which logs it. */
-const WORKER_PREAMBLE = WORKER_PREAMBLE_V1.replace(
+const WORKER_PREAMBLE_V2 = WORKER_PREAMBLE_V1.replace(
   'self.addEventListener("message"',
   'w.note=function(t){try{self.postMessage({__wispcraftNote:String(t)})}catch(e){}};\nself.addEventListener("message"'
+);
+/* The join can be probed without logging in: the page asks, and whichever copy of the bundle holds the
+   helper answers. In the worker the answer travels back through the same channel as the note. */
+const WORKER_PROBE_LISTENER =
+  'self.addEventListener("message",function(e){var d=e.data;if(!d||!d.__wispcraftJoinProbe)return;' +
+  'var __p=self.wispcraftJoinProbe;' +
+  'if(typeof __p!=="function"){try{self.postMessage({__wispcraftJoinProbeDone:"the client has no join helper in this context"})}catch(x){}return}' +
+  'Promise.resolve().then(function(){return __p()}).then(function(r){try{self.postMessage({__wispcraftJoinProbeDone:String(r)})}catch(x){}},' +
+  'function(e){try{self.postMessage({__wispcraftJoinProbeDone:"failed: "+String((e&&e.message)||e)})}catch(x){}});});';
+const WORKER_PREAMBLE = WORKER_PREAMBLE_V2.replace(
+  'd.__wispcraftAccount.wispUrl||"";}});',
+  'd.__wispcraftAccount.wispUrl||"";}});\n' + WORKER_PROBE_LISTENER
 );
 
 const WORKER_GUARD = `/* wispcraft patch 18: the wasm worker reads globalThis.wispcraft.authstore for the join. */
@@ -927,6 +939,32 @@ const WORKER_GUARD = `/* wispcraft patch 18: the wasm worker reads globalThis.wi
       var d = e.data;
       if (d && typeof d.__wispcraftNote === "string") { try { window.wispcraftNote && window.wispcraftNote(d.__wispcraftNote); } catch (_) {} }
     }); } catch (e) {}
+    try { window.wispcraftWorker = worker; } catch (e) {}
+    /* window.wispcraftJoinCheck(): run the join helper once with a throwaway body, so the transport line
+       can be read without logging in. The page's own copy answers directly; the worker's is asked */
+    window.wispcraftJoinCheck = function () {
+      if (typeof window.wispcraftJoinProbe === "function") return Promise.resolve(window.wispcraftJoinProbe());
+      var w = window.wispcraftWorker;
+      if (!w) return Promise.resolve("no client worker yet");
+      return new Promise(function (resolve) {
+        var settled = false;
+        var on = function (e) {
+          var d = e.data;
+          if (settled || !d || typeof d.__wispcraftJoinProbeDone !== "string") return;
+          settled = true;
+          try { w.removeEventListener("message", on); } catch (_) {}
+          resolve(d.__wispcraftJoinProbeDone);
+        };
+        try { w.addEventListener("message", on); w.postMessage({ __wispcraftJoinProbe: 1 }); }
+        catch (err) { resolve("could not ask the client worker: " + err); return; }
+        setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          try { w.removeEventListener("message", on); } catch (_) {}
+          resolve("the client worker did not answer");
+        }, 8000);
+      });
+    };
     var send = function () { try { var a = account(); if (a) worker.postMessage({ __wispcraftAccount: a }); } catch (e) {} };
     send();
     var n = 0, t = setInterval(function () { send(); if (++n > 120) clearInterval(t); }, 1000);
@@ -950,12 +988,25 @@ if (js.includes("w.__acct=d.__wispcraftAccount.authstore||null")) {
 /* patch 18 came first without the note channel: the worker's bootstrap is the old preamble, and the
    page has no listener for the lines it posts. Both are upgraded in place, so an already-patched
    bundle gains the join's transport line without being rebuilt from a stock one. */
-if (!js.includes("w.note=function(t){")) {
-  const oldPreamble = JSON.stringify(WORKER_PREAMBLE_V1);
-  if (js.includes(oldPreamble)) {
-    js = js.split(oldPreamble).join(JSON.stringify(WORKER_PREAMBLE));
+for (const [i, oldPreamble] of [WORKER_PREAMBLE_V1, WORKER_PREAMBLE_V2].entries()) {
+  const oldJson = JSON.stringify(oldPreamble);
+  if (js.includes(oldJson)) {
+    js = js.split(oldJson).join(JSON.stringify(WORKER_PREAMBLE));
     changed++;
-    lines.push("[fix]  the worker can send a line to the launcher log");
+    lines.push(`[fix]  the worker's note channel is upgraded (from v${i + 1})`);
+  }
+}
+/* the wrapper itself is upgraded in place: an already-patched bundle gains window.wispcraftJoinCheck
+   without being rebuilt from a stock one */
+const GUARD_SEND_ANCHOR = "    var send = function () { try { var a = account();";
+if (!js.includes("window.wispcraftJoinCheck = function") && js.includes(GUARD_SEND_ANCHOR)) {
+  const hookAt = WORKER_GUARD.indexOf("    try { window.wispcraftWorker = worker; }");
+  const hookEnd = WORKER_GUARD.indexOf("    var send = function () { try { var a = account();");
+  const at = js.indexOf(GUARD_SEND_ANCHOR);
+  if (hookAt >= 0 && hookEnd > hookAt && at >= 0) {
+    js = js.slice(0, at) + WORKER_GUARD.slice(hookAt, hookEnd) + js.slice(at);
+    changed++;
+    lines.push("[fix]  the worker wrapper gains the page hook that probes the join transport");
   }
 }
 if (!js.includes('typeof d.__wispcraftNote === "string"') && js.includes("    if (!worker) worker = new RealWorker(url, opts);")) {
@@ -1022,9 +1073,8 @@ const JOIN_NOTE =
   '(typeof self!=="undefined"&&self.wispcraft&&typeof self.wispcraft.note==="function"&&self.wispcraft.note);' +
   'if(typeof __n==="function")__n(__t);' +
   'else if(typeof console!=="undefined")console.log("[wispcraft] "+__t)}catch(e){}}';
-const JOIN_SEND_HELPER = joinFetchName
-  ? JOIN_NOTE +
-    'function __joinSend(__u,__i){' +
+const JOIN_SEND = joinFetchName
+  ? 'function __joinSend(__u,__i){' +
     'var __o={method:(__i&&__i.method)||"POST"},__b=__i&&__i.body;' +
     'if(__b!=null)__o.body=typeof __b==="string"?new TextEncoder().encode(__b):__b;' +
     '__o.mode="no-cors";' +
@@ -1036,30 +1086,47 @@ const JOIN_SEND_HELPER = joinFetchName
     '__joinNote("session join via the relay: the browser fetch failed ("+String((__e&&__e.message)||__e).slice(0,120)+")");' +
     'return LA(__u,__i)})}'
   : null;
+/* __joinProbe(): the same helper, once, with a body Mojang can only refuse - a placeholder token, no
+   server, nothing recorded - so the transport line can be read without completing a login. It is
+   published on the global of whichever context runs this code, so `window.wispcraftJoinCheck()` can
+   reach it from the page and the worker's preamble can answer for the worker. */
+const JOIN_PROBE = joinFetchName
+  ? 'function __joinProbe(){' +
+    'var __b=JSON.stringify({selectedProfile:"00000000000000000000000000000000",serverId:"-1",accessToken:"probe"});' +
+    'return __joinSend("https://sessionserver.mojang.com/session/minecraft/join",' +
+    '{headers:{"Content-Type":"application/json"},method:"POST",body:__b})' +
+    '.then(function(__r){return "ok, status "+(__r&&__r.status)},' +
+    'function(__e){return "error: "+String((__e&&__e.message)||__e)})}' +
+    'try{(typeof window!=="undefined"?window:typeof self!=="undefined"?self:globalThis).wispcraftJoinProbe=__joinProbe;}catch(e){}'
+  : null;
+const JOIN_BLOCK = JOIN_SEND && JOIN_PROBE ? JOIN_NOTE + JOIN_SEND + JOIN_PROBE : null;
 
 if (js.includes(JOIN_RETRY_HELPER)) {
   js = js.split(JOIN_RETRY_HELPER).join("");
   changed++;
   lines.push("[fix]  the join retry that could outlast the login window is removed");
 }
-if (JOIN_SEND_HELPER && js.includes("function __joinSend(") && !js.includes("function __joinNote(")) {
-  /* patch 21 without the log line: replace the helper block that sits before the client id */
-  const tail = js.indexOf(AUTH_ANCHOR);
-  const head = js.indexOf("function __joinSend(");
-  if (tail > head) {
-    js = js.slice(0, head) + JOIN_SEND_HELPER + js.slice(tail);
+const authAt = js.indexOf(AUTH_ANCHOR);
+const helperAt = (() => {
+  const n = js.indexOf("function __joinNote(");
+  return n >= 0 ? n : js.indexOf("function __joinSend(");
+})();
+if (JOIN_BLOCK && authAt > 0) {
+  if (helperAt >= 0 && authAt > helperAt && !js.startsWith(JOIN_BLOCK, helperAt)) {
+    /* an earlier shape of patch 21 sits before the client id: rebuild just that region */
+    js = js.slice(0, helperAt) + JOIN_BLOCK + js.slice(authAt);
     changed++;
-    lines.push("[fix]  the session join reports the transport it used in the launcher log");
+    lines.push("[fix]  the join helper, its transport line and the probe are the current shape");
+  } else if (helperAt < 0 && JOIN_SEND_CALLS_OLD.some((c) => js.includes(c))) {
+    js = js.replace(AUTH_ANCHOR, JOIN_BLOCK + AUTH_ANCHOR);
+    for (const from of JOIN_SEND_CALLS_OLD) js = js.split(from).join(JOIN_SEND_CALL);
+    changed++;
+    lines.push("[fix]  the session join is sent over the browser's TLS instead of the bundle's epoxy client");
   }
 }
-if (JOIN_SEND_HELPER && js.includes("function __joinNote(") && js.includes(JOIN_SEND_CALL)) {
-  lines.push("[ok]   the session join leaves through the browser's TLS and says so in the log");
-} else if (JOIN_SEND_HELPER && js.includes(AUTH_ANCHOR) && JOIN_SEND_CALLS_OLD.some((c) => js.includes(c))) {
-  js = js.replace(AUTH_ANCHOR, JOIN_SEND_HELPER + AUTH_ANCHOR);
-  for (const from of JOIN_SEND_CALLS_OLD) js = js.split(from).join(JOIN_SEND_CALL);
-  changed++;
-  lines.push("[fix]  the session join is sent over the browser's TLS instead of the bundle's epoxy client");
-} else {
+if (JOIN_BLOCK && js.includes("function __joinProbe(") && js.includes(JOIN_SEND_CALL)) {
+  lines.push("[ok]   the join leaves on the browser's TLS, says so, and can be probed");
+} else if (JOIN_BLOCK) {
   lines.push("[skip] session join: the join call or the saved browser fetch was not in the expected shape");
 }
 

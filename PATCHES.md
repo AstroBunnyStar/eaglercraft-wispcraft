@@ -579,6 +579,22 @@ own error. The login runs in the wasm worker, where `window.wispcraftNote` does 
 page's `Worker` wrapper writes what it posts into the launcher's log. The body is reported by size
 only, never by content: it carries the access token.
 
+### Checking the transport without logging in
+The same line can be asked for at any time from the launcher's console:
+
+```js
+await window.wispcraftJoinCheck()   // "ok, status 0"
+```
+
+That runs `__joinProbe()` once: the real helper, the real endpoint, and a body Mojang can only refuse
+(`accessToken:"probe"`, `serverId:"-1"`, an all-zero profile). Nothing is joined and no session is
+recorded - the reply is a 403 (or a 429 if the endpoint is being hammered). The printed lines are the
+one above plus whatever the answer was. The probe is published on the global of whichever context
+holds the helper: the page's own copy answers `wispcraftJoinCheck` directly, and the worker's is
+asked over `postMessage` (`__wispcraftJoinProbe` -> `__wispcraftJoinProbeDone`), so the check works
+whichever side the login runs on - and which side answered is visible from whether the worker hop
+was needed.
+
 ## Session join through the relay
 
 `sessionserver.mojang.com/session/minecraft/join` sends no CORS headers, so a page cannot **read a
