@@ -7,6 +7,31 @@
   var RealWorker = window.Worker;
   if (!RealWorker) return;
   var PREAMBLE = "(function(){try{\nvar w=self.wispcraft=self.wispcraft||{};\nw.__acct=null;w.__url=\"\";\ntry{Object.defineProperty(w,\"authstore\",{configurable:true,get:function(){return w.__acct||undefined;}});}catch(e){w.authstore=null;}\ntry{Object.defineProperty(w,\"wispUrl\",{configurable:true,get:function(){return w.__url;}});}catch(e){}\nw.note=function(t){try{self.postMessage({__wispcraftNote:String(t)})}catch(e){}};\nself.addEventListener(\"message\",function(e){var d=e.data;if(d&&d.__wispcraftAccount){w.__acct=d.__wispcraftAccount.authstore||null;w.__url=d.__wispcraftAccount.wispUrl||\"\";}});\nself.addEventListener(\"message\",function(e){var d=e.data;if(!d||!d.__wispcraftJoinProbe)return;var __p=self.wispcraftJoinProbe;if(typeof __p!==\"function\"){try{self.postMessage({__wispcraftJoinProbeDone:\"the client has no join helper in this context\"})}catch(x){}return}Promise.resolve().then(function(){return __p()}).then(function(r){try{self.postMessage({__wispcraftJoinProbeDone:String(r)})}catch(x){}},function(e){try{self.postMessage({__wispcraftJoinProbeDone:\"failed: \"+String((e&&e.message)||e)})}catch(x){}});});\nsetTimeout(function(){try{\nvar inner=self.fetch;if(typeof inner!==\"function\")return;\nself.fetch=function(i,o){var n=0;var go=function(){return inner.call(self,i,o).catch(function(e){var m=String((e&&e.message)||e);if(n++>6||!/Wispcraft relay timeout|MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(m))throw e;return new Promise(function(r){setTimeout(r,300)}).then(go);});};return go();};\n}catch(e){}},0);\n}catch(e){}})();\n";
+  /* window.wispcraftJoinCheck(): run the join helper once with a throwaway body, so the transport line
+     can be read without logging in. The page's own copy answers directly; the worker's is asked. */
+  window.wispcraftJoinCheck = function () {
+    if (typeof window.wispcraftJoinProbe === "function") return Promise.resolve(window.wispcraftJoinProbe());
+    var w = window.wispcraftWorker;
+    if (!w) return Promise.resolve("no client worker yet");
+    return new Promise(function (resolve) {
+      var settled = false;
+      var on = function (e) {
+        var d = e.data;
+        if (settled || !d || typeof d.__wispcraftJoinProbeDone !== "string") return;
+        settled = true;
+        try { w.removeEventListener("message", on); } catch (_) {}
+        resolve(d.__wispcraftJoinProbeDone);
+      };
+      try { w.addEventListener("message", on); w.postMessage({ __wispcraftJoinProbe: 1 }); }
+      catch (err) { resolve("could not ask the client worker: " + err); return; }
+      setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        try { w.removeEventListener("message", on); } catch (_) {}
+        resolve("the client worker did not answer");
+      }, 8000);
+    });
+  };
   function readBlob(u){ try { var x = new XMLHttpRequest(); x.open("GET", u, false); x.send(null); return x.responseText; } catch (e) { return null; } }
   function account(){
     var w = window.wispcraft, a = w && w.authstore;
@@ -30,31 +55,6 @@
       if (d && typeof d.__wispcraftNote === "string") { try { window.wispcraftNote && window.wispcraftNote(d.__wispcraftNote); } catch (_) {} }
     }); } catch (e) {}
     try { window.wispcraftWorker = worker; } catch (e) {}
-    /* window.wispcraftJoinCheck(): run the join helper once with a throwaway body, so the transport line
-       can be read without logging in. The page's own copy answers directly; the worker's is asked */
-    window.wispcraftJoinCheck = function () {
-      if (typeof window.wispcraftJoinProbe === "function") return Promise.resolve(window.wispcraftJoinProbe());
-      var w = window.wispcraftWorker;
-      if (!w) return Promise.resolve("no client worker yet");
-      return new Promise(function (resolve) {
-        var settled = false;
-        var on = function (e) {
-          var d = e.data;
-          if (settled || !d || typeof d.__wispcraftJoinProbeDone !== "string") return;
-          settled = true;
-          try { w.removeEventListener("message", on); } catch (_) {}
-          resolve(d.__wispcraftJoinProbeDone);
-        };
-        try { w.addEventListener("message", on); w.postMessage({ __wispcraftJoinProbe: 1 }); }
-        catch (err) { resolve("could not ask the client worker: " + err); return; }
-        setTimeout(function () {
-          if (settled) return;
-          settled = true;
-          try { w.removeEventListener("message", on); } catch (_) {}
-          resolve("the client worker did not answer");
-        }, 8000);
-      });
-    };
     var send = function () { try { var a = account(); if (a) worker.postMessage({ __wispcraftAccount: a }); } catch (e) {} };
     send();
     var n = 0, t = setInterval(function () { send(); if (++n > 120) clearInterval(t); }, 1000);
