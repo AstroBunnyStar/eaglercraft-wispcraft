@@ -481,6 +481,17 @@ and `GET hasJoined` alternated the same way. Patch 17 retries the faults that pr
 not served (`tls handshake eof`, `MuxTaskEnded`, `Wispcraft relay timeout`, `UnexpectedEof`), bounded
 at six attempts with the same body, so one bad handshake no longer ends a join.
 
+### The worker could not see the account (2026-11-30)
+
+Every online-mode join was refused with "Wispcraft account is not ready" while the page held a valid
+session: `wispcraft.authstore` carried `yggToken` and `user`, and reading either during a join produced
+no hit at all, which placed the check in the client's wasm worker. The worker's code asks
+`globalThis.wispcraft.authstore.yggToken` for the token, and inside the worker that global never
+existed. The constructor is now wrapped (patch 18): the worker's own bootstrap is read
+synchronously and started behind a preamble that defines `self.wispcraft` and keeps it fed from the
+page, and the worker's fetch retries a relay fault the way the page's shim does. After it, the same
+join went from the account refusal to a real login start at the server.
+
 ## Session join through the relay
 
 `sessionserver.mojang.com/session/minecraft/join` sends no CORS headers, so a page cannot POST to it
