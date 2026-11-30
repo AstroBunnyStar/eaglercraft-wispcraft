@@ -94,6 +94,30 @@ ClientHello replayed through it got a **ServerHello** from `sessionserver.mojang
 `example.com:80` in **533 ms**. The previous default (`truffled.lol`) still worked but failed the
 Xbox Live hop with `tls handshake eof`, which is what kept the sign-in from completing.
 
+### Why the sign-in stops at the Xbox Live hop (2026-11-29)
+
+The chain's first hop, a POST to `user.auth.xboxlive.com/user/authenticate`, fails inside the
+client with `tls handshake eof` — the same wrapper for every relay — while the same relay carries
+the request from Node. Measured on the player's machine:
+
+- `tools/probe-relay.mjs`, and a full `tls.connect` plus `GET` through the relay, reach
+  `user.auth.xboxlive.com`, `xsts.auth.xboxlive.com` and `api.minecraftservices.com` (TLS 1.3,
+  HTTP 400 / 204 as expected). The relay and its egress are fine.
+- A raw `WebSocket` in the page, carrying the bytes the client sends, is answered too, so the
+  browser's side of the transport is fine.
+- Replaying the client's own ClientHello (269 bytes, one x25519 key share, TLS 1.3 offered) into
+  that host returns a 99-byte ServerHello whose random is `cf21ad74…8339c`: a HelloRetryRequest.
+  The edge wants a group other than the one offered.
+- `xsts.auth.xboxlive.com` sends the same retry request and the client completes it (400 or 200 in
+  about 100 ms), so the retry path itself works; this one edge does not survive it.
+  `sessionserver.mojang.com` fails the same way, which is what will reject a join even once an
+  account exists.
+
+Nothing in the launcher or in the relay list can change this: it is the wasm TLS client and one
+edge, not the relay. Fixing it needs a newer client bundle, not another relay. The account store is
+untouched by the investigation, and a token obtained through the device-code flow is kept in
+`wispcraft_resume_ms` so a fixed client can finish the chain without a second approval.
+
 **Moved off `us-east.wisp.q13x.com` on 2026-11-18.** That relay stopped carrying traffic for
 everyone at once, not just for one network: the scheduled `relay.yml` run failed with
 `DOWN 922 ms  wss://us-east.wisp.q13x.com/` on GitHub's westus2 runner while 18 of 22 relays
