@@ -950,31 +950,59 @@ if (js.includes(WORKER_RETRY_NEW)) {
   lines.push("[skip] worker retry: the patch-18 preamble was not in the expected shape");
 }
 
-// ---------------------------------------------------------------- patch 20: the session join is retried
-// Hypixel is online-mode: the client has to record the session at Mojang *before* it answers the
-// Encryption Request, because the server asks Mojang to confirm it the moment the answer arrives.
-// That POST is the one relayed call patch 15 does not cover, and patch 13 could not heal the helper
-// that makes it (`[skip] relay heal`), so a single `tls handshake eof` from the relay ends the login
-// with "Could not reach Minecraft session authentication" - measured live, first attempt, 211 ms.
-// Hypixel drops a login it has not heard from in about five seconds, so the retry is short: four
-// attempts, 300 ms apart, and only for the faults that prove the request was never served.
-const JOIN_HELPER =
+// ---------------------------------------------------------------- patch 21: the join uses the browser's TLS
+// Hypixel is online-mode: the client records the session at Mojang *before* it answers the Encryption
+// Request, and Hypixel drops a login it has not heard from in about five seconds. Routed through the
+// bundle's epoxy client, that POST dies in the TLS handshake with sessionserver.mojang.com every time
+// (`tls handshake eof`, 178-211 ms) while the same relay carries the same request from Node (403 in
+// 989 ms) - so the transport, not the relay, is what fails.
+//
+// The join now goes out of the page's own fetch, on Chrome's TLS stack, in `no-cors` mode. Measured
+// against the local echo server, that request carries NO content-type header at all, so it is a CORS
+// "simple request": no preflight, nothing to fail an origin check. Mojang accepts exactly that shape -
+// a JSON body with no Content-Type answers 403 for a bad token (the request is parsed), while the
+// `text/plain;charset=UTF-8` Chrome substitutes for an explicit JSON header answers 500, and the
+// preflight a JSON header would need answers 405 with no CORS headers.
+//
+// Patch 20 retried the relayed POST instead. Its worst case does not fit the login window - five
+// attempts, a 300 ms wait between them, and up to the 20 s deadline each - so it is removed rather
+// than kept: the fallback below is a single relayed call, and `LA` already has its own bounded heal.
+const joinFetchName = (js.match(/const ([A-Za-z_$][\w$]*)=fetch[;,]/) || [])[1];
+const JOIN_SEND_CALL = 'await __joinSend("https://sessionserver.mojang.com/session/minecraft/join"';
+const JOIN_SEND_CALLS_OLD = [
+  'await LA("https://sessionserver.mojang.com/session/minecraft/join"',
+  'await __joinRetry("https://sessionserver.mojang.com/session/minecraft/join"',
+];
+/* patch 20's helper, removed so the bundle does not keep a retry loop nothing calls */
+const JOIN_RETRY_HELPER =
   'async function __joinRetry(__u,__i){for(var __n=0;;){try{return await LA(__u,__i)}catch(__e){' +
   'var __m=String((__e&&__e.message)||__e);' +
   'if(!/Wispcraft relay timeout|MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m)||++__n>4)throw __e;' +
   'try{await A.repairRelay()}catch(_){}await new Promise(function(__r){setTimeout(__r,300)})}}}';
-const JOIN_CALL_OLD = 'await LA("https://sessionserver.mojang.com/session/minecraft/join"';
-const JOIN_CALL_NEW = 'await __joinRetry("https://sessionserver.mojang.com/session/minecraft/join"';
+const JOIN_SEND_HELPER = joinFetchName
+  ? 'function __joinSend(__u,__i){' +
+    'var __o={method:(__i&&__i.method)||"POST"},__b=__i&&__i.body;' +
+    'if(__b!=null)__o.body=typeof __b==="string"?new TextEncoder().encode(__b):__b;' +
+    '__o.mode="no-cors";' +
+    `var __f=typeof ${joinFetchName}==="function"?${joinFetchName}:null;` +
+    'if(!__f)return LA(__u,__i);' +
+    'return __f(__u,__o).then(function(){return {ok:true,status:0,type:"opaque"}},function(){return LA(__u,__i)})}'
+  : null;
 
-if (js.includes(JOIN_HELPER) && js.includes(JOIN_CALL_NEW)) {
-  lines.push("[ok]   the session join retries a relay fault inside the login window");
-} else if (js.includes(AUTH_ANCHOR) && js.includes(JOIN_CALL_OLD)) {
-  js = js.replace(AUTH_ANCHOR, JOIN_HELPER + AUTH_ANCHOR);
-  js = js.split(JOIN_CALL_OLD).join(JOIN_CALL_NEW);
+if (js.includes(JOIN_RETRY_HELPER)) {
+  js = js.split(JOIN_RETRY_HELPER).join("");
   changed++;
-  lines.push("[fix]  the session join retries a relay fault instead of failing the login");
+  lines.push("[fix]  the join retry that could outlast the login window is removed");
+}
+if (JOIN_SEND_HELPER && js.includes("function __joinSend(") && js.includes(JOIN_SEND_CALL)) {
+  lines.push("[ok]   the session join leaves through the browser's TLS, not the bundle's client");
+} else if (JOIN_SEND_HELPER && js.includes(AUTH_ANCHOR) && JOIN_SEND_CALLS_OLD.some((c) => js.includes(c))) {
+  js = js.replace(AUTH_ANCHOR, JOIN_SEND_HELPER + AUTH_ANCHOR);
+  for (const from of JOIN_SEND_CALLS_OLD) js = js.split(from).join(JOIN_SEND_CALL);
+  changed++;
+  lines.push("[fix]  the session join is sent over the browser's TLS instead of the bundle's epoxy client");
 } else {
-  lines.push("[skip] session join: the join call was not in the expected shape");
+  lines.push("[skip] session join: the join call or the saved browser fetch was not in the expected shape");
 }
 
 // ---------------------------------------------------------------- validate before writing

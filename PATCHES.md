@@ -532,12 +532,34 @@ client, not by the page), or *"Relay WebSocket disconnected: closed normally wit
 (code 1000)"* when Hypixel's five-second close arrives first. A joined attempt now runs about
 2 m 15 s before the client gives up.
 
-Patch 20 retries the join POST for the four transport faults (four attempts, 300 ms apart, with a
-multiplexor repair between them) and patch 19 gives the worker the same narrow list, so a transient
-relay drop no longer ends a login. That does not unblock Hypixel by itself: the failure above repeats
-on every attempt. What would is a transport that does not route `sessionserver.mojang.com` through
-the bundle's TLS client - a relay that performs the request itself, or a bundle whose TLS stack
-completes this handshake.
+Patch 19 gives the worker the same narrow list, so a transient relay drop no longer ends a login. A
+retry of the relayed join was tried and removed again (patch 20: four attempts, 300 ms apart): its
+worst case - five attempts, each with the 20 s deadline behind it - does not fit Hypixel's five-second
+window, and every attempt failed anyway, because what fails is the handshake, not a drop.
+
+### The join leaves through the browser's TLS (2026-11-30)
+
+Patch 21 takes the join out of the bundle's epoxy client and puts it on the page's own `fetch`, which
+speaks over Chrome's TLS stack. Measured against a local echo server, a `no-cors` POST whose body is
+bytes carries **no `Content-Type` header at all**, so the request is a CORS simple request: sent
+directly, no preflight, no origin check to fail. That is the only shape Mojang's endpoint accepts:
+
+| request to `session/minecraft/join` | answer |
+| --- | --- |
+| `Content-Type: application/json`, JSON body | **403** for a dummy token - parsed, then rejected |
+| no `Content-Type`, same JSON body | **403** - parsed the same way |
+| `Content-Type: text/plain` | **500** |
+| `OPTIONS` preflight (what a JSON header would need) | **405**, no `Access-Control-Allow-*` headers |
+
+Chrome rewrites an explicit `application/json` header to `text/plain;charset=UTF-8` in `no-cors` mode,
+which is the 500 row, so the patch sends the body as an encoded `Uint8Array` and sets no header. The
+answer is opaque (`status 0`): the page cannot read Mojang's reply, and the client does not pretend
+to - the join is confirmed by the server's own `hasJoined`, that is by the login completing, or it is
+reported by the server as "Failed to verify username".
+
+One fallback stays: if the browser refuses the request, the join goes through `LA` once, the same
+relayed call as before. Nothing on the join path waits on a timer of its own, so the client answers
+the Encryption Request as soon as the join is away instead of spending the server's login window.
 
 ## Session join through the relay
 
@@ -559,6 +581,11 @@ A.fetchViaRelay = function (u, i) { return LA(u, i); };
 and the head script's `window.fetch` shim hands `sessionserver.mojang.com/session/minecraft/*` to it.
 The access token therefore travels browser -> wisp relay -> Mojang: no third-party proxy, no token in
 a URL, nothing hosted for this.
+
+**The join itself no longer takes this route** (patch 21, [above](#the-join-leaves-through-the-browsers-tls-2026-11-30)):
+this client cannot complete a TLS handshake with `sessionserver.mojang.com` at all, so the join is
+sent by the page's own fetch over Chrome's TLS. The relay path described here still carries the
+sign-in chain and every other `fetchViaRelay` caller.
 
 That export is **self-healing**: the epoxy client builds its wisp multiplexor once at boot, and when
 the relay drops it every later request fails in about a millisecond with

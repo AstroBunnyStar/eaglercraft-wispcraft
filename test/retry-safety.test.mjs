@@ -163,6 +163,59 @@ test("the account chain retries a relay fault through a rebuilt multiplexor", as
   }
 });
 
+/* the join is the one relayed call that is not allowed to go through the bundle's epoxy client: that
+   handshake with sessionserver.mojang.com dies every time (measured 178-211 ms, `tls handshake eof`)
+   while the same relay carries the same request from Node. It leaves through the page's own fetch,
+   which speaks on Chrome's TLS stack. */
+function joinHelper() {
+  const at = js.indexOf("function __joinSend(");
+  assert.ok(at > 0, "__joinSend must be in the bundle");
+  return js.slice(at, js.indexOf("const UA=", at));
+}
+
+const JOIN_BODY = JSON.stringify({ selectedProfile: "0123456789abcdef0123456789abcdef", serverId: "-1", accessToken: "t" });
+const joinInit = () => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JOIN_BODY });
+
+function joinHarness(fetchImpl) {
+  const browser = [], relay = [];
+  const ctx = {
+    TextEncoder, TextDecoder, Promise, String, Object, Uint8Array,
+    vI: (url, init) => { browser.push({ url, init }); return fetchImpl(); },
+    LA: (url, init) => { relay.push({ url, init }); return Promise.resolve({ ok: true, status: 204 }); },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(`${joinHelper()}\nglobalThis.__s = __joinSend;`, ctx);
+  return { send: ctx.__s, browser, relay };
+}
+
+test("the session join leaves through the browser's TLS, not the bundle's client", async () => {
+  const h = joinHarness(() => Promise.resolve({ type: "opaque", status: 0 }));
+  const res = await h.send(JOIN, joinInit());
+  assert.equal(h.browser.length, 1, "the browser fetch must carry the join");
+  assert.equal(h.relay.length, 0, "the bundle's client must not be asked at all");
+  assert.equal(h.browser[0].init.mode, "no-cors", "no-cors is what keeps it a simple request");
+  assert.equal(h.browser[0].init.headers, undefined, "a JSON content type would force a preflight Mojang refuses");
+  assert.ok(h.browser[0].init.body instanceof Uint8Array, "the body must go as bytes, or Chrome invents text/plain");
+  assert.equal(new TextDecoder().decode(h.browser[0].init.body), JOIN_BODY, "the same JSON body is sent");
+  assert.equal(res.status, 0, "an opaque answer carries no readable status");
+});
+
+test("the join still reaches the relay when the browser refuses it", async () => {
+  const h = joinHarness(() => Promise.reject(new Error("blocked")));
+  const res = await h.send(JOIN, joinInit());
+  assert.equal(h.relay.length, 1, `fallback sent ${h.relay.length} times`);
+  assert.equal(h.relay[0].init.body, JOIN_BODY, "the fallback keeps the JSON body");
+  assert.equal(h.relay[0].init.headers["Content-Type"], "application/json");
+  assert.equal(res.status, 204);
+});
+
+test("nothing on the join path waits in a loop that could outlast the login window", () => {
+  /* patch 20 retried the relayed join: five attempts, 300 ms apart, up to a 20 s deadline each, against
+     Hypixel's ~5 s login window. The join is now a single browser request with one relayed fallback. */
+  assert.doesNotMatch(js, /__joinRetry/, "the bounded-by-nothing join retry must be gone");
+  assert.doesNotMatch(joinHelper(), /setTimeout/, "the join path must not wait on a timer");
+});
+
 test("an unexplained failure is not retried", async () => {
   const h = harness(() => Promise.reject(new Error("HTTP 500 from the relay")));
   await assert.rejects(h.la(JOIN, { method: "POST", body: "{}" }), /HTTP 500/);
