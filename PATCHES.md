@@ -586,7 +586,9 @@ The same line can be asked for at any time from the launcher's console:
 await window.wispcraftJoinCheck()   // "ok, status 0"
 ```
 
-That runs `__joinProbe()` once: the real helper, the real endpoint, and a body Mojang can only refuse
+It works as soon as the page's script has run - no login, no boot, no server selected - because the
+page's own copy of the bundle holds the helper. That runs `__joinProbe()` once: the real helper, the
+real endpoint, and a body Mojang can only refuse
 (`accessToken:"probe"`, `serverId:"-1"`, an all-zero profile). Nothing is joined and no session is
 recorded - the reply is a 403 (or a 429 if the endpoint is being hammered). The printed lines are the
 one above plus whatever the answer was. The probe is published on the global of whichever context
