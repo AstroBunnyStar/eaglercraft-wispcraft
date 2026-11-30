@@ -557,16 +557,23 @@ answer is opaque (`status 0`): the page cannot read Mojang's reply, and the clie
 to - the join is confirmed by the server's own `hasJoined`, that is by the login completing, or it is
 reported by the server as "Failed to verify username".
 
+Run from a page in the client's browser, that call answers opaque in 65 ms while the same request in
+`cors` mode fails at once (`Failed to fetch`), and the network log shows the POST reaching
+`sessionserver.mojang.com` and being answered - `429` while these probes were hammering the endpoint,
+which is the limit talking, not the handshake.
+
 One fallback stays: if the browser refuses the request, the join goes through `LA` once, the same
 relayed call as before. Nothing on the join path waits on a timer of its own, so the client answers
 the Encryption Request as soon as the join is away instead of spending the server's login window.
 
 ## Session join through the relay
 
-`sessionserver.mojang.com/session/minecraft/join` sends no CORS headers, so a page cannot POST to it
-and every online-mode join died with *"Failed to log in: Could not reach Minecraft session
-authentication."* Faking the 204 locally is not an option - the server calls `hasJoined` and would
-answer "Failed to verify username" - so the request has to leave the page.
+`sessionserver.mojang.com/session/minecraft/join` sends no CORS headers, so a page cannot **read a
+reply** from it, and every online-mode join died with *"Failed to log in: Could not reach Minecraft
+session authentication."* Faking the 204 locally is not an option - the server calls `hasJoined` and
+would answer "Failed to verify username" - so the request has to leave the page. (It can leave the
+page without a readable reply: patch 21 sends it in `no-cors` mode over the browser's own TLS, which
+is what the section above measures.)
 
 The bundle already ships an epoxy client (`class NA`, wasm) that speaks HTTPS **through the wisp
 relay**: `epoxyclient_fetch`, reached by every `LA(...)` call, which is how the Microsoft device-code
