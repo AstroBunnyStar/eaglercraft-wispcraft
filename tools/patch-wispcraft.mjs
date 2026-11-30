@@ -860,6 +860,70 @@ if (js.includes(SHIM_NEW)) {
   lines.push("[skip] fetch shim: not in the expected shape");
 }
 
+// ---------------------------------------------------------------- patch 18: the worker can see the account
+// The join runs in the client's wasm worker, and that code asks `globalThis.wispcraft.authstore.yggToken`
+// for the signed-in account. In the worker that global never existed, so every online-mode join was
+// refused with "Wispcraft account is not ready" even though the page held a token (measured: the page's
+// own authstore object was read zero times during a join). The worker's bootstrap is a blob of
+// JavaScript the page can read synchronously, so the Worker constructor is wrapped to prepend a
+// preamble that defines `self.wispcraft` and keeps it fed from the page, and to give the worker's own
+// fetch the same bounded retry for a relay fault that the page's shim has.
+const WORKER_PREAMBLE = `(function(){try{
+var w=self.wispcraft=self.wispcraft||{};
+w.__acct=null;w.__url="";
+try{Object.defineProperty(w,"authstore",{configurable:true,get:function(){return w.__acct||undefined;}});}catch(e){w.authstore=null;}
+try{Object.defineProperty(w,"wispUrl",{configurable:true,get:function(){return w.__url;}});}catch(e){}
+self.addEventListener("message",function(e){var d=e.data;if(d&&d.__wispcraftAccount){w.__acct=d.__wispcraftAccount.authstore||null;w.__url=d.__wispcraftAccount.wispUrl||"";}});
+setTimeout(function(){try{
+var inner=self.fetch;if(typeof inner!=="function")return;
+self.fetch=function(i,o){var n=0;var go=function(){return inner.call(self,i,o).catch(function(e){if(n++>6)throw e;return new Promise(function(r){setTimeout(r,300)}).then(go);});};return go();};
+}catch(e){}},0);
+}catch(e){}})();
+`;
+
+const WORKER_GUARD = `/* wispcraft patch 18: the wasm worker reads globalThis.wispcraft.authstore for the join. */
+(function(){
+  var RealWorker = window.Worker;
+  if (!RealWorker) return;
+  var PREAMBLE = ${JSON.stringify(WORKER_PREAMBLE)};
+  function readBlob(u){ try { var x = new XMLHttpRequest(); x.open("GET", u, false); x.send(null); return x.responseText; } catch (e) { return null; } }
+  function account(){
+    var w = window.wispcraft, a = w && w.authstore;
+    if (!w) return null;
+    return {
+      wispUrl: String(w.wispUrl || ""),
+      authstore: a ? { yggToken: a.yggToken ? String(a.yggToken) : "", user: a.user ? { name: a.user.name, id: a.user.id } : null } : null
+    };
+  }
+  var Wrapped = function (url, opts) {
+    var worker = null;
+    try {
+      var text = (typeof url === "string" && url.slice(0, 5) === "blob:") ? readBlob(url) : null;
+      if (text && text.length > 1024) {
+        worker = new RealWorker(URL.createObjectURL(new Blob([PREAMBLE, text], { type: "text/javascript" })), opts);
+      }
+    } catch (e) { worker = null; }
+    if (!worker) worker = new RealWorker(url, opts);
+    var send = function () { try { var a = account(); if (a) worker.postMessage({ __wispcraftAccount: a }); } catch (e) {} };
+    send();
+    var n = 0, t = setInterval(function () { send(); if (++n > 120) clearInterval(t); }, 1000);
+    return worker;
+  };
+  Wrapped.prototype = RealWorker.prototype;
+  window.Worker = Wrapped;
+})();
+`;
+
+if (js.includes("w.__acct=d.__wispcraftAccount.authstore||null")) {
+  lines.push("[ok]   the game's worker is handed the signed-in account");
+} else if (js.startsWith("!function(A,I){")) {
+  js = WORKER_GUARD + js;
+  changed++;
+  lines.push("[fix]  the wasm worker is given the signed-in account and a fetch that retries a relay fault");
+} else {
+  lines.push("[skip] worker account hand-off: the bundle does not start as expected");
+}
+
 // ---------------------------------------------------------------- validate before writing
 if (!fatal && changed) {
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wispcraft-patch-")), "check.js");
