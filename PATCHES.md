@@ -492,6 +492,53 @@ synchronously and started behind a preamble that defines `self.wispcraft` and ke
 page, and the worker's fetch retries a relay fault the way the page's shim does. After it, the same
 join went from the account refusal to a real login start at the server.
 
+### The worker retries transport faults only (2026-11-30)
+
+Patch 18 gave the worker's fetch a retry that covered every rejection, so a real answer - a 404
+profile, an XSTS refusal, a server that hung up because it did not like the login - was asked for
+seven times before the caller saw it. The page's shim already retried only the faults that prove the
+request was never served; patch 19 gives the worker the same list (`Wispcraft relay timeout`,
+`MuxTaskEnded`, `Multiplexor task ended`, `tls handshake eof`, `UnexpectedEof`). An answer is now
+delivered the first time it arrives.
+
+### Where an online-mode login dies (2026-11-30)
+
+Hypixel is the first online-mode server this client has been pointed at, and it fails in a way no
+other server does: the connection reaches the server, gets an Encryption Request, and then ends
+without a Minecraft message. A raw 1.8 probe (`.tmp/mc-login-probe.mjs`) that speaks the login and
+dumps every packet shows the server side is healthy:
+
+- direct to `mc.hypixel.net:25565`: `ENCRYPTION_REQUEST serverId=… key=162B token=4B` at 0.31 s,
+  then EOF at 5.32 s;
+- through the relay: the same request at 1.01 s, then the stream closes at 6.00 s.
+
+Both runs never answer the request: Hypixel drops an unanswered login after about five seconds. The
+relay therefore carries the login, and the 1024-bit key is not a problem either (WebCrypto imports
+it: 1024 bits, `AQAB`). The client answers the request only after it has recorded the session at
+Mojang, so the join POST is the step that decides the login - and through the same relay:
+
+- `window.wispcraft.fetchViaRelay("https://sessionserver.mojang.com/session/minecraft/join")`
+  rejects after 178-211 ms with
+  `Hyper client: hyper_util::client::legacy::Error(Connect, Io(Custom { kind: UnexpectedEof, error: "tls handshake eof" }))`;
+- the same relay fetch to `https://api.minecraftservices.com/minecraft/profile` answers **401 in
+  625 ms**;
+- a plain TLS client through the same relay reaches the join endpoint (**403** for a dummy token, in
+  989 ms).
+
+So the relay's egress is fine, the account is fine, and the client's bundled TLS stack cannot
+complete a handshake with this one host. Player-visible, that is *"Failed to log in: Could not reach
+Minecraft session authentication. Check the Wisp endpoint and reconnect."* (raised by the wasm
+client, not by the page), or *"Relay WebSocket disconnected: closed normally without a server reason
+(code 1000)"* when Hypixel's five-second close arrives first. A joined attempt now runs about
+2 m 15 s before the client gives up.
+
+Patch 20 retries the join POST for the four transport faults (four attempts, 300 ms apart, with a
+multiplexor repair between them) and patch 19 gives the worker the same narrow list, so a transient
+relay drop no longer ends a login. That does not unblock Hypixel by itself: the failure above repeats
+on every attempt. What would is a transport that does not route `sessionserver.mojang.com` through
+the bundle's TLS client - a relay that performs the request itself, or a bundle whose TLS stack
+completes this handshake.
+
 ## Session join through the relay
 
 `sessionserver.mojang.com/session/minecraft/join` sends no CORS headers, so a page cannot POST to it
