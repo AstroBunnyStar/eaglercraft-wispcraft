@@ -912,12 +912,41 @@ const WORKER_PREAMBLE = WORKER_PREAMBLE_V2.replace(
   'd.__wispcraftAccount.wispUrl||"";}});\n' + WORKER_PROBE_LISTENER
 );
 
+/* Defined at the top level of the wrapper, not inside a constructor: it must answer before the client
+   has created its worker, and the page's own copy of the bundle answers it directly. */
+const JOIN_CHECK_HOOK = `  /* window.wispcraftJoinCheck(): run the join helper once with a throwaway body, so the transport line
+     can be read without logging in. The page's own copy answers directly; the worker's is asked. */
+  window.wispcraftJoinCheck = function () {
+    if (typeof window.wispcraftJoinProbe === "function") return Promise.resolve(window.wispcraftJoinProbe());
+    var w = window.wispcraftWorker;
+    if (!w) return Promise.resolve("no client worker yet");
+    return new Promise(function (resolve) {
+      var settled = false;
+      var on = function (e) {
+        var d = e.data;
+        if (settled || !d || typeof d.__wispcraftJoinProbeDone !== "string") return;
+        settled = true;
+        try { w.removeEventListener("message", on); } catch (_) {}
+        resolve(d.__wispcraftJoinProbeDone);
+      };
+      try { w.addEventListener("message", on); w.postMessage({ __wispcraftJoinProbe: 1 }); }
+      catch (err) { resolve("could not ask the client worker: " + err); return; }
+      setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        try { w.removeEventListener("message", on); } catch (_) {}
+        resolve("the client worker did not answer");
+      }, 8000);
+    });
+  };
+`;
+
 const WORKER_GUARD = `/* wispcraft patch 18: the wasm worker reads globalThis.wispcraft.authstore for the join. */
 (function(){
   var RealWorker = window.Worker;
   if (!RealWorker) return;
   var PREAMBLE = ${JSON.stringify(WORKER_PREAMBLE)};
-  function readBlob(u){ try { var x = new XMLHttpRequest(); x.open("GET", u, false); x.send(null); return x.responseText; } catch (e) { return null; } }
+${JOIN_CHECK_HOOK}  function readBlob(u){ try { var x = new XMLHttpRequest(); x.open("GET", u, false); x.send(null); return x.responseText; } catch (e) { return null; } }
   function account(){
     var w = window.wispcraft, a = w && w.authstore;
     if (!w) return null;
@@ -940,31 +969,6 @@ const WORKER_GUARD = `/* wispcraft patch 18: the wasm worker reads globalThis.wi
       if (d && typeof d.__wispcraftNote === "string") { try { window.wispcraftNote && window.wispcraftNote(d.__wispcraftNote); } catch (_) {} }
     }); } catch (e) {}
     try { window.wispcraftWorker = worker; } catch (e) {}
-    /* window.wispcraftJoinCheck(): run the join helper once with a throwaway body, so the transport line
-       can be read without logging in. The page's own copy answers directly; the worker's is asked */
-    window.wispcraftJoinCheck = function () {
-      if (typeof window.wispcraftJoinProbe === "function") return Promise.resolve(window.wispcraftJoinProbe());
-      var w = window.wispcraftWorker;
-      if (!w) return Promise.resolve("no client worker yet");
-      return new Promise(function (resolve) {
-        var settled = false;
-        var on = function (e) {
-          var d = e.data;
-          if (settled || !d || typeof d.__wispcraftJoinProbeDone !== "string") return;
-          settled = true;
-          try { w.removeEventListener("message", on); } catch (_) {}
-          resolve(d.__wispcraftJoinProbeDone);
-        };
-        try { w.addEventListener("message", on); w.postMessage({ __wispcraftJoinProbe: 1 }); }
-        catch (err) { resolve("could not ask the client worker: " + err); return; }
-        setTimeout(function () {
-          if (settled) return;
-          settled = true;
-          try { w.removeEventListener("message", on); } catch (_) {}
-          resolve("the client worker did not answer");
-        }, 8000);
-      });
-    };
     var send = function () { try { var a = account(); if (a) worker.postMessage({ __wispcraftAccount: a }); } catch (e) {} };
     send();
     var n = 0, t = setInterval(function () { send(); if (++n > 120) clearInterval(t); }, 1000);
@@ -997,17 +1001,21 @@ for (const [i, oldPreamble] of [WORKER_PREAMBLE_V1, WORKER_PREAMBLE_V2].entries(
   }
 }
 /* the wrapper itself is upgraded in place: an already-patched bundle gains window.wispcraftJoinCheck
-   without being rebuilt from a stock one */
-const GUARD_SEND_ANCHOR = "    var send = function () { try { var a = account();";
-if (!js.includes("window.wispcraftJoinCheck = function") && js.includes(GUARD_SEND_ANCHOR)) {
-  const hookAt = WORKER_GUARD.indexOf("    try { window.wispcraftWorker = worker; }");
-  const hookEnd = WORKER_GUARD.indexOf("    var send = function () { try { var a = account();");
-  const at = js.indexOf(GUARD_SEND_ANCHOR);
-  if (hookAt >= 0 && hookEnd > hookAt && at >= 0) {
-    js = js.slice(0, at) + WORKER_GUARD.slice(hookAt, hookEnd) + js.slice(at);
+   at the top level, where it exists before any worker is created */
+const OLD_HOOK_HEAD = "    try { window.wispcraftWorker = worker; } catch (e) {}\n    /* window.wispcraftJoinCheck()";
+if (js.includes(OLD_HOOK_HEAD)) {
+  const a = js.indexOf(OLD_HOOK_HEAD);
+  const b = js.indexOf("    var send = function () { try { var a = account();", a);
+  if (b > a) {
+    js = js.slice(0, a) + "    try { window.wispcraftWorker = worker; } catch (e) {}\n" + js.slice(b);
     changed++;
-    lines.push("[fix]  the worker wrapper gains the page hook that probes the join transport");
+    lines.push("[fix]  the join probe hook leaves the worker constructor");
   }
+}
+if (!js.includes("  window.wispcraftJoinCheck = function () {") && js.includes("  function readBlob(u)")) {
+  js = js.split("  function readBlob(u)").join(JOIN_CHECK_HOOK + "  function readBlob(u)");
+  changed++;
+  lines.push("[fix]  the page can probe the join before any worker exists");
 }
 if (!js.includes('typeof d.__wispcraftNote === "string"') && js.includes("    if (!worker) worker = new RealWorker(url, opts);")) {
   js = js.split("    if (!worker) worker = new RealWorker(url, opts);").join(
