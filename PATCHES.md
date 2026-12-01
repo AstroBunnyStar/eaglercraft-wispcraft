@@ -350,12 +350,12 @@ The shell compiles three wasm images: the client (`classes.wasm`) and the two wo
 (`mesh-worker.wasm`, `server-worker.wasm`). Only the first is needed to reach the title screen, but
 the shell used to `await Promise.all([...])` on the worker pair before calling `main([])` - so a
 worker compile that never settled left the page on `#loading_screen` for ever: no canvas, no worker,
-no error, and nothing on screen naming the step. It now waits at most 30 s for those two, starts the
-client without them, and publishes them to `window.__eaglerMeshWasmModule` /
-`window.__eaglerServerWasmModule` when they arrive (the client reads those globals when it spawns a
-worker, not before). The splash names the stage now (`Compiling the client…`, `Starting the
-client…`), and the shell log records the timeout as `W:[shell] worker Wasm still compiling after
-30s; starting the client without waiting for it`.
+no error, and nothing on screen naming the step. It no longer waits for them at all: the client
+starts, and the images are published to `window.__eaglerMeshWasmModule` /
+`window.__eaglerServerWasmModule` when they land (the client reads those globals when it spawns a
+worker, long after the title screen), so the start depends on neither a timer nor that compile. The
+splash names the stage now (`Compiling the client…`, `Starting the client…`), and an image that
+never arrives is logged as `W:[shell] worker Wasm unavailable (...)`.
 
 Reproduced and re-checked in Chrome by making `fetch` never settle for those two names: before the
 change the log stopped at `L:[shell] wasm compileStreaming path OK` with no canvas; after it, the
