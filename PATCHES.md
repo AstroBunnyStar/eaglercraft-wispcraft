@@ -775,8 +775,11 @@ Patch 22:
   no longer writes `wispcraft_wispurl` unless it is asked to, rotation passes `true`, and it dropped
   its own `WispRelays.set` call, so a moved session leaves the saved relay exactly as the player left
   it. If the rotated relay cannot carry the request either, repair switches the session back to the
-  relay it started on (`home`) before it reports the failure, so the player is not parked on a relay
-  they never picked;
+  relay it started on (`home`) before it reports the failure, so the player is not parked on a   relay they never picked. That switch back is raced against an 8 s deadline, because a relay that
+  never finishes must not turn a failed repair into a hung sign-in; when it does not complete, the
+  repair says so in the panel ("the session could not be moved back to your relay"), logs one
+  warning and records `__relayRestore = {ok:false, home, why}` instead of swallowing the failure in
+  a `catch` that returns nothing;
 - `switchRelay` no longer strands the session on a relay it could not build: it used to put the new
   URL in `A.wispUrl` *before* the rebuild, so a relay that cannot be reached at all (or a wasm client
   whose provider closure was dropped) left the client dialling a relay it never built - and the next

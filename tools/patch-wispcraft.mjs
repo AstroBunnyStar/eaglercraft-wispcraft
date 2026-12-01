@@ -1224,15 +1224,21 @@ const REPAIR_OLD =
    random. `home` is whatever the client was dialing when repair started. */
 const REPAIR_NEW =
   "A.repairRelay=function(rotate){if(!A.__repairPending){var p=A.__repairPending=(async function(){" +
-  "var home=A.wispUrl,moved=null,why=\"\";" +
+  "var home=A.wispUrl,moved=null,why=\"\";A.__relayRestore=null;" +
   "var one=async function(){SA=new Promise(function(r){yA=r}),JA(A.wispUrl),await SA,await KA.replace_stream_provider()};" +
   "for(var n=0;n<2;n++){try{await one();return true}catch(e){why=String((e&&e.message)||e);" +
-  "if(!A.__relayFault(e))return why;" +
+  "if(!A.__relayFault(e))break;" +
   "if(rotate&&!moved&&n<1){try{var to=await A.__relayRotate();if(to){moved=to;continue}}catch(_){}}" +
   "if(n===1)break;await new Promise(function(r){setTimeout(r,200)})}}" +
-  /* restore whenever the session is not where it started - a rotation that never completed still may
-     have moved `A.wispUrl` before its rebuild threw */
-  "if(home&&A.wispUrl!==home){try{await A.switchRelay(home,true)}catch(_){}}" +
+  /* restoring is the last thing a failed repair does, so it must not become the thing that hangs the
+     sign-in: the switch back is raced against a deadline, and a restore that fails is said out loud
+     (`remembered on __relayRestore`), never swallowed */
+  "if(home&&A.wispUrl!==home){var __ok=!1,__rw=\"\";" +
+  "try{var __rr=await Promise.race([A.switchRelay(home,true),new Promise(function(r){setTimeout(function(){r(null)},8000)})]);" +
+  "__ok=!!(__rr&&__rr.ok),__ok||(__rw=String((__rr&&__rr.why)||\"the switch did not finish\"))}catch(__re){__rw=String((__re&&__re.message)||__re)}" +
+  "A.__relayRestore={ok:__ok,home:home,why:__rw};" +
+  "if(!__ok){why=why+\" - the session could not be moved back to your relay (\"+__rw+\"); reload to go back to it\";" +
+  "try{console.warn(\"[wispcraft] could not move the session back to \"+home+\": \"+__rw)}catch(_){}}}" +
   "return why})();" +
   "p.then(function(){if(A.__repairPending===p)A.__repairPending=null})}return A.__repairPending};";
 /* the rotate helper returns the relay it moved to (or null) so repair knows there is something to
