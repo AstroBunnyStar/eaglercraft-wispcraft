@@ -1367,7 +1367,7 @@ const UI_ACCOUNT_OLD = "catch(A){G.innerHTML=`An error occured: <code>${new Stri
 const UI_ACCOUNT_NEW =
   'catch(__e){G.innerHTML="An error occured: <code>"+window.wispcraft.describeError(__e)+"</code>",w.disabled=!1}';
 
-if (js.includes(UI_SETTINGS_NEW) && js.includes(UI_ACCOUNT_NEW)) {
+if ((js.includes(UI_SETTINGS_NEW) || js.includes("E.value=window.wispcraft.wispUrl")) && js.includes(UI_ACCOUNT_NEW)) {
   lines.push("[ok]   a relay failure reaches the panels as a sentence, not as the Rust error");
 } else if (js.includes(UI_SETTINGS_OLD) && js.includes(UI_ACCOUNT_OLD)) {
   js = js.split(UI_SETTINGS_OLD).join(UI_SETTINGS_NEW);
@@ -1376,6 +1376,38 @@ if (js.includes(UI_SETTINGS_NEW) && js.includes(UI_ACCOUNT_NEW)) {
   lines.push("[fix]  the sign-in and relay panels describe a relay failure instead of pasting it");
 } else {
   lines.push("[skip] panel errors: the error boxes were not in the expected shape");
+}
+
+/* The Wisp Server field saved the typed URL BEFORE it tried to use it, then rebuilt on it: a relay
+   that cannot be built left the player on it and left it stored, so the next launch was broken too.
+   The field now runs the same switch the client uses - which rebuilds, rolls back on failure and only
+   persists on success - and on failure puts the working relay back in the box. */
+const SAVE_HEAD = "E.onchange=async()=>{";
+const SAVE_TAIL = 'N=setTimeout(()=>{D.innerHTML="<br />"},5e3)}';
+const SAVE_BODY_NEW =
+  "if(-1!=N){clearTimeout(N),N=-1}" +
+  "try{var __u=E.value,__r=await window.wispcraft.switchRelay(__u);" +
+  'if(!__r||!__r.ok)throw new Error((__r&&__r.why)||"the relay did not come up");' +
+  'D.innerText="Wisp server set successfully!"}' +
+  'catch(__e){E.value=window.wispcraft.wispUrl,D.innerText="An error occured: "+window.wispcraft.describeError(__e)}' +
+  SAVE_TAIL;
+function rewriteSaveHandler(src) {
+  const at = src.indexOf(SAVE_HEAD);
+  const tail = at < 0 ? -1 : src.indexOf(SAVE_TAIL, at);
+  if (at < 0 || tail < 0) return null;
+  return src.slice(0, at) + SAVE_HEAD + SAVE_BODY_NEW + src.slice(tail + SAVE_TAIL.length);
+}
+if (js.includes("E.value=window.wispcraft.wispUrl")) {
+  lines.push("[ok]   the server field only stores a relay it could actually switch to");
+} else {
+  const rewritten = rewriteSaveHandler(js);
+  if (rewritten && (rewritten.match(/localStorage\.setItem\("wispcraft_wispurl"/g) || []).length === 1) {
+    js = rewritten;
+    changed++;
+    lines.push("[fix]  the server field only stores a relay it could actually switch to");
+  } else {
+    lines.push("[skip] server field: the save handler was not in the expected shape");
+  }
 }
 
 // ---------------------------------------------------------------- validate before writing
