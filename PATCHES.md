@@ -782,6 +782,10 @@ Patch 22:
   whose provider closure was dropped) left the client dialling a relay it never built - and the next
   sign-in died with `websocket did not open`. It now rebuilds on the relay it came from and reports
   `{ok:false, restored:true}`;
+- the Wisp Server field saved the typed URL *before* it tried to use it, so a relay that cannot be
+  built left the player on it **and** left it stored - the next launch could not connect either. It
+  now runs the same switch (rebuild, rollback, persist-on-success) and, when that fails, puts the
+  working relay back in the box and says why;
 - the account chain rotates the relay after its second failed rebuild;
 - both panels call `describeError`: a sentence ("the relay kept failing this request (TLS handshake)
   after retrying on another relay - please try again") instead of the Rust error, and the Wisp

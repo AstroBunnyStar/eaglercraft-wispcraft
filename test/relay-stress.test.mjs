@@ -121,6 +121,16 @@ test("the panels no longer interpolate the transport's error object", () => {
   assert.equal((js.match(/window\.wispcraft\.describeError\(__e\)/g) || []).length, 2, "both panels describe it instead");
 });
 
+test("the server field adopts a relay only after the client could switch to it", () => {
+  assert.equal(
+    (js.match(/localStorage\.setItem\("wispcraft_wispurl"/g) || []).length,
+    1,
+    "only switchRelay writes the saved relay"
+  );
+  assert.match(js, /if\(!__r\|\|!__r\.ok\)throw new Error/, "the field checks the switch result before it says it worked");
+  assert.match(js, /catch\(__e\)\{E\.value=window\.wispcraft\.wispUrl/, "and puts the working relay back in the box");
+});
+
 /* ---------------------------------------------------------------- repair, rotation */
 test("repair rebuilds on the same relay twice, then reports the failure", async () => {
   const failures = [new Error(TLS_EOF), new Error(TLS_EOF)];
