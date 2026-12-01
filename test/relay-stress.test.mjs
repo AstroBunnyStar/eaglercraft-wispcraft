@@ -37,7 +37,7 @@ if (laAt < 0 || laEnd < 0) throw new Error("could not extract the relay fetch");
 const relayFetch = js.slice(laAt, laEnd);
 
 /* the helpers run against a page that has the launcher's relay list */
-function helperHarness(plan) {
+function helperHarness(plan, relays) {
   const state = { switches: [], repairs: 0, url: "wss://relay-a/wisp/" };
   const ctx = {
     Promise, String, Error, Object, Array, JSON, console,
@@ -45,7 +45,7 @@ function helperHarness(plan) {
     setTimeout: (fn) => { queueMicrotask(fn); return 0; },
     clearTimeout: () => {},
     window: {
-      WispRelays: {
+      WispRelays: relays || {
         LIST: ["wss://relay-a/wisp/", "wss://relay-b/wisp/", "wss://relay-c/wisp/"],
         set: (u) => { state.stored = u; return u; },
         probeBest: () => Promise.reject(new Error("no probe in this test")),
@@ -138,6 +138,26 @@ test("a repair asked to rotate finishes on another relay", async () => {
   assert.equal(h.state.switches.length, 1, `switched ${h.state.switches.length} times`);
   assert.equal(h.state.switches[0], "wss://relay-b/wisp/", "the next relay from the launcher's list");
   assert.equal(h.state.url, "wss://relay-b/wisp/");
+});
+
+test("rotation can name a relay from a probe when the list is not exported", async () => {
+  let calls = 0;
+  const h = helperHarness(
+    { replace: () => (++calls === 1 ? Promise.reject(new Error(TLS_EOF)) : Promise.resolve()) },
+    {
+      set: (u) => u,
+      probeBest: () => Promise.resolve({ url: "wss://relay-z/wisp/" }),
+    }
+  );
+  assert.equal(await h.A.repairRelay(true), true);
+  assert.deepEqual(h.state.switches, ["wss://relay-z/wisp/"], "the probed relay is the one switched to");
+});
+
+test("rotation says so when no relay can be named", async () => {
+  const h = helperHarness({ replace: () => Promise.reject(new Error(TLS_EOF)) }, { set: (u) => u });
+  const out = await h.A.repairRelay(true);
+  assert.equal(typeof out, "string", "the caller still learns why");
+  assert.equal(h.state.switches.length, 0, "nothing was switched to");
 });
 
 test("rotation gives up when no other relay answers, instead of looping", async () => {

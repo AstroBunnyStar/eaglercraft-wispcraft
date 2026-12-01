@@ -1200,9 +1200,9 @@ const RELAY_HELPERS =
   'var why=/tls handshake eof|UnexpectedEof/i.test(m)?"TLS handshake":/timeout/i.test(m)?"timeout":"dropped stream";' +
   'return "the relay kept failing this request ("+why+") after retrying on another relay - please try again"};' +
   'A.__relayRotate=async function(){' +
-  'var R=typeof window!=="undefined"&&window.WispRelays,cur=A.wispUrl,next=null;if(!R||!R.LIST)return false;' +
+  'var R=typeof window!=="undefined"&&window.WispRelays,cur=A.wispUrl,next=null;if(!R)return false;' +
   'try{if(typeof R.probeBest==="function"){var b=await Promise.race([R.probeBest(3000,300,false),new Promise(function(r){setTimeout(function(){r(null)},4000)})]);if(b&&b.url&&b.url!==cur)next=b.url}}catch(e){}' +
-  'if(!next){for(var i=0;i<R.LIST.length;i++){var u=R.LIST[i];if(u!==cur){next=u;break}}}' +
+  'if(!next&&R.LIST){for(var i=0;i<R.LIST.length;i++){var u=R.LIST[i];if(u!==cur){next=u;break}}}' +
   'if(!next||next===cur)return false;' +
   'try{var res=await Promise.race([A.switchRelay(next),new Promise(function(r){setTimeout(function(){r({ok:false})},8000)})]);' +
   'if(res&&res.ok){try{typeof R.set==="function"&&R.set(next)}catch(e){}return true}}catch(e){}' +
@@ -1248,6 +1248,23 @@ if (js.includes("function __relayRepair(") && js.includes(REPAIR_NEW) && js.incl
   lines.push("[fix]  the relay fetch repairs the multiplexor instead of calling the shadowed name");
 } else {
   lines.push("[skip] relay ladder: the repair helper or the relay fetch was not in the expected shape");
+}
+
+/* the launcher's relay list is exported as `LIST`; a rotation that insisted on it never ran on a page
+   whose copy predated that export, and probing alone is not enough to name a next relay */
+const ROTATE_GUARD_OLD = "if(!R||!R.LIST)return false;";
+const ROTATE_GUARD_NEW = "if(!R)return false;";
+const ROTATE_LIST_OLD = "if(!next){for(var i=0;i<R.LIST.length;i++)";
+const ROTATE_LIST_NEW = "if(!next&&R.LIST){for(var i=0;i<R.LIST.length;i++)";
+if (js.includes(ROTATE_GUARD_NEW) && js.includes(ROTATE_LIST_NEW)) {
+  lines.push("[ok]   rotation names another relay from the launcher's list");
+} else if (js.includes(ROTATE_GUARD_OLD) && js.includes(ROTATE_LIST_OLD)) {
+  js = js.split(ROTATE_GUARD_OLD).join(ROTATE_GUARD_NEW);
+  js = js.split(ROTATE_LIST_OLD).join(ROTATE_LIST_NEW);
+  changed++;
+  lines.push("[fix]  rotation falls back to the launcher's relay list, not only to a probe");
+} else {
+  lines.push("[skip] rotation source: the relay helper was not in the expected shape");
 }
 
 /* the account chain rebuilt the same relay on every attempt; after the second failure it rotates */
