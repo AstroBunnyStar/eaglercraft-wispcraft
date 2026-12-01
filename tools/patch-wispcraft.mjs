@@ -20,6 +20,9 @@
  *   9. Join-only reach check - asks the launcher whether the relay can reach this server, and only for a join.
  *  10. Post-connect failure - a stream that errors or ends after connect_tcp ends the socket with
  *      error then close, instead of an unhandled rejection on a socket that stays open.
+ *  22. Relay-fault ladder - classify a hyper/TLS/handshake failure in one place, repair through a
+ *      helper `LA`'s own parameter cannot shadow, and let the second repair finish on another relay.
+ *      The panels describe such a failure instead of pasting hyper's error at the player.
  * 7 before 4/5/6 because it rewrites the line patch 3 leaves behind; the numbers otherwise follow
  * the order they were added to the launcher, not the order they run.
  *
@@ -1172,6 +1175,113 @@ if (JOIN_BLOCK && js.includes("function __joinProbe(") && js.includes(JOIN_SEND_
   lines.push("[ok]   the join leaves on the browser's TLS, says so, and can be probed");
 } else if (JOIN_BLOCK) {
   lines.push("[skip] session join: the join call or the saved browser fetch was not in the expected shape");
+}
+
+// ---------------------------------------------------------------- patch 22: one ladder for relay faults
+// The relay drops a TLS handshake at random - `tls handshake eof` inside a hyper Connect error - and
+// every path met it on its own: `LA` rebuilt the multiplexor once, the account chain rebuilt the same
+// relay six times, and both panels printed the Rust error at the player, ending with
+// `An error occured: Error: Hyper client: hyper_util::client::legacy::Error(...)`. One classifier now
+// says what a relay fault is; a rebuild that fails the same way escalates to another relay from the
+// launcher's probed list; the relay fetch gets two repairs instead of one; and the panels say what
+// happened instead of pasting the transport's own words.
+/* `LA`'s first parameter is also called `A`, so inside it the namespace is shadowed: the old
+   `await A.repairRelay()` there could only throw a TypeError, which the surrounding `catch(_){}`
+   swallowed - the repair patch 7 added never ran for a relayed call. A module-scope helper resolves
+   the namespace where it is not shadowed, so the heal the log has been claiming actually happens. */
+const RELAY_REPAIR_FN = 'function __relayRepair(__rotate){return A.repairRelay(__rotate)}';
+const RELAY_HELPERS =
+  RELAY_REPAIR_FN +
+  'A.__relayFault=function(e){var m=String((e&&(e.message||e.why))||e);' +
+  'if(/HTTP \\d\\d\\d/.test(m))return false;' +
+  'return /MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof|Hyper client|hyper_util|connection reset|ECONNRESET|WebSocket|network error|relay timeout/i.test(m)};' +
+  'A.describeError=function(e){var m=String((e&&(e.message||e.why))||e);' +
+  'if(!A.__relayFault(e))return m;' +
+  'var why=/tls handshake eof|UnexpectedEof/i.test(m)?"TLS handshake":/timeout/i.test(m)?"timeout":"dropped stream";' +
+  'return "the relay kept failing this request ("+why+") after retrying on another relay - please try again"};' +
+  'A.__relayRotate=async function(){' +
+  'var R=typeof window!=="undefined"&&window.WispRelays,cur=A.wispUrl,next=null;if(!R||!R.LIST)return false;' +
+  'try{if(typeof R.probeBest==="function"){var b=await Promise.race([R.probeBest(3000,300,false),new Promise(function(r){setTimeout(function(){r(null)},4000)})]);if(b&&b.url&&b.url!==cur)next=b.url}}catch(e){}' +
+  'if(!next){for(var i=0;i<R.LIST.length;i++){var u=R.LIST[i];if(u!==cur){next=u;break}}}' +
+  'if(!next||next===cur)return false;' +
+  'try{var res=await Promise.race([A.switchRelay(next),new Promise(function(r){setTimeout(function(){r({ok:false})},8000)})]);' +
+  'if(res&&res.ok){try{typeof R.set==="function"&&R.set(next)}catch(e){}return true}}catch(e){}' +
+  'return false};';
+const REPAIR_OLD =
+  "A.repairRelay=function(){if(!A.__repairPending){var p=A.__repairPending=(async function(){" +
+  "try{SA=new Promise(function(r){yA=r}),JA(A.wispUrl),await SA,await KA.replace_stream_provider();" +
+  "return true}catch(e){return String((e&&e.message)||e)}})();" +
+  "p.then(function(){if(A.__repairPending===p)A.__repairPending=null})}return A.__repairPending};";
+const REPAIR_NEW =
+  "A.repairRelay=function(rotate){if(!A.__repairPending){var p=A.__repairPending=(async function(){" +
+  "var one=async function(){SA=new Promise(function(r){yA=r}),JA(A.wispUrl),await SA,await KA.replace_stream_provider()};" +
+  "var tries=rotate?3:2;" +
+  "for(var n=0;n<tries;n++){try{await one();return true}catch(e){var why=String((e&&e.message)||e);" +
+  "if(!A.__relayFault(e)||n===tries-1)return why;" +
+  "if(rotate){try{if(await A.__relayRotate())continue}catch(_){}}" +
+  "await new Promise(function(r){setTimeout(r,200)})}}return true})();" +
+  "p.then(function(){if(A.__repairPending===p)A.__repairPending=null})}return A.__repairPending};";
+/* `LA` used to rebuild the multiplexor once and send again; a relay that drops every handshake needs
+   a second repair, and the second one may finish on a different relay entirely. */
+const LA_TAIL_OLD = "try{await A.repairRelay()}catch(_){}return await __f()}}";
+const LA_TAIL_NEW =
+  "for(var __n=0;__n<2;__n++){try{await __relayRepair(__n>0)}catch(_){}try{return await __f()}" +
+  "catch(__e2){var __m2=String((__e2&&__e2.message)||__e2);" +
+  "if(__e2&&__e2.__wispDeadline&&!__safe)throw __e2;" +
+  "if(!(__e2&&__e2.__wispDeadline)&&!/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m2))throw __e2;" +
+  "if(__n===1)throw __e2;await new Promise(function(r){setTimeout(r,250)})}}}}";
+
+if (js.includes("function __relayRepair(") && js.includes(REPAIR_NEW) && js.includes(LA_TAIL_NEW)) {
+  lines.push("[ok]   a relay fault is one ladder: repair, rotate to another relay, retry");
+} else if (js.includes(REPAIR_OLD) && js.includes(LA_TAIL_OLD)) {
+  js = js.replace(REPAIR_OLD, RELAY_HELPERS + REPAIR_NEW);
+  js = js.split(LA_TAIL_OLD).join(LA_TAIL_NEW);
+  changed++;
+  lines.push("[fix]  a relay fault now repairs twice and can finish on another relay");
+} else if (js.includes("A.__relayFault=function(") && !js.includes("function __relayRepair(")) {
+  /* an earlier shape of this patch called the shadowed `A.repairRelay` - give it the helper and
+     point the ladder at it, so the second attempt is not sent over a multiplexor known to be dead */
+  js = js.replace("A.__relayFault=function(", RELAY_REPAIR_FN + "A.__relayFault=function(");
+  js = js.split("try{await A.repairRelay(__n>0)}").join("try{await __relayRepair(__n>0)}");
+  js = js.split("!RETRY_SENT.test(__m2)").join("!/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m2)");
+  changed++;
+  lines.push("[fix]  the relay fetch repairs the multiplexor instead of calling the shadowed name");
+} else {
+  lines.push("[skip] relay ladder: the repair helper or the relay fetch was not in the expected shape");
+}
+
+/* the account chain rebuilt the same relay on every attempt; after the second failure it rotates */
+const AUTH_ROTATE_OLD = "try{await A.repairRelay()}catch(_){}await new Promise(function(__r){setTimeout(__r,1200)})";
+const AUTH_ROTATE_NEW = "try{await A.repairRelay(__n>1)}catch(_){}await new Promise(function(__r){setTimeout(__r,1200)})";
+if (js.includes(AUTH_ROTATE_NEW)) {
+  lines.push("[ok]   a sign-in that keeps failing rotates the relay, not just the multiplexor");
+} else if (js.includes(AUTH_ROTATE_OLD)) {
+  js = js.split(AUTH_ROTATE_OLD).join(AUTH_ROTATE_NEW);
+  changed++;
+  lines.push("[fix]  the account chain rotates the relay after a second failed rebuild");
+} else {
+  lines.push("[skip] account rotation: the retry helper was not in the expected shape");
+}
+
+/* Both panels run in a function that shadows the bundle's name (`var A`), so they reach the helpers
+   through the page's own namespace and never print the transport's error object. */
+const UI_SETTINGS_OLD = "}catch(A){D.innerText=`An error occured: ${new String(A).toString()}`}";
+const UI_SETTINGS_NEW =
+  '}catch(__e){try{window.wispcraft.__relayFault(__e)?await window.wispcraft.repairRelay(true):0}catch(_){}' +
+  'D.innerText="An error occured: "+window.wispcraft.describeError(__e)}';
+const UI_ACCOUNT_OLD = "catch(A){G.innerHTML=`An error occured: <code>${new String(A).toString()}</code>`,w.disabled=!1}";
+const UI_ACCOUNT_NEW =
+  'catch(__e){G.innerHTML="An error occured: <code>"+window.wispcraft.describeError(__e)+"</code>",w.disabled=!1}';
+
+if (js.includes(UI_SETTINGS_NEW) && js.includes(UI_ACCOUNT_NEW)) {
+  lines.push("[ok]   a relay failure reaches the panels as a sentence, not as the Rust error");
+} else if (js.includes(UI_SETTINGS_OLD) && js.includes(UI_ACCOUNT_OLD)) {
+  js = js.split(UI_SETTINGS_OLD).join(UI_SETTINGS_NEW);
+  js = js.split(UI_ACCOUNT_OLD).join(UI_ACCOUNT_NEW);
+  changed++;
+  lines.push("[fix]  the sign-in and relay panels describe a relay failure instead of pasting it");
+} else {
+  lines.push("[skip] panel errors: the error boxes were not in the expected shape");
 }
 
 // ---------------------------------------------------------------- validate before writing

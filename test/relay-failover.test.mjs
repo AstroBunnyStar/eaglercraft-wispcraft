@@ -201,8 +201,16 @@ test("relay failover: sequential sweep, a refused switch, and the join-only chec
     /* every relayed HTTPS call heals the multiplexor, not just the exported fetch */
     const laAt = js.search(/async function [A-Za-z_$][\w$]*\(A,I\)\{var __f=async function\(\)\{/);
     const laBody = laAt < 0 ? "" : js.slice(laAt, laAt + 1400);
+    /* the repair is reached through `__relayRepair`: inside `LA` the name `A` is the request URL, so
+       `A.repairRelay()` there could only throw and be swallowed, which is what patch 22 fixed */
     check("the relay fetch heals the multiplexor for every caller",
-      laAt > 0 && /repairRelay\(\)/.test(laBody) && /MuxTaskEnded/.test(laBody), laBody.slice(0, 70));
+      laAt > 0 && /__relayRepair\(/.test(laBody) && /MuxTaskEnded/.test(laBody), laBody.slice(0, 70));
+    /* patch 22: one repair was not enough for a relay that drops every handshake - the second repair
+       is allowed to finish on another relay, so the request is not the one that pays for a bad edge */
+    check("the relay fetch repairs twice, and the second repair may rotate the relay",
+      /__relayRepair\(__n>0\)/.test(js) && /for\(var __n=0;__n<2;__n\+\+\)/.test(js), "");
+    check("a relay fault is classified in one place",
+      /A\.__relayFault=function\(e\)\{/.test(js) && /Hyper client\|hyper_util/.test(js), "");
     check("a stalled relay request is bounded and then retried, not left pending",
       /Wispcraft relay timeout/.test(laBody) && /Promise\.race/.test(laBody) && /clearTimeout\(t\)/.test(laBody), laBody.slice(0, 70));
     check("the mux-ready wait is inside that bound",
