@@ -745,6 +745,42 @@ timeout to its caller and is never re-sent. `test/retry-safety.test.mjs` runs th
 with a deadline it fires on demand, and pins the join, the code request, the poll, a GET and a
 dropped handshake.
 
+### One ladder for a relay that keeps dropping handshakes (2026-12-01)
+
+The reported failure was the sign-in panel printing
+`An error occured: Error: Hyper client: hyper_util::client::legacy::Error(Connect, Io(Custom { kind:
+UnexpectedEof, error: "tls handshake eof" })) (client error (IO: ...))`. That is the relay dropping a
+TLS stream during the handshake, which the same next attempt usually survives - the client just had
+no path that survived it often enough, and it handed the transport's own words to the player.
+
+Reading that path turned up a real defect. `async function LA(A,I)` names its first parameter `A`,
+the same name as the bundle's export object, so the heal that patch 7 put inside it
+(`await A.repairRelay()`) resolved to the *request URL*, threw a `TypeError` on `.repairRelay`, and
+the surrounding `catch(_){}` swallowed it. **The relay fetch never rebuilt the multiplexor for any
+caller**: the retry after a dropped handshake was re-sent over the same dead mux and died the same
+way about 40 ms later, which is exactly the "happens too much" the player saw.
+
+Patch 22:
+
+- one classifier, `__relayFault`: hyper's Connect/`UnexpectedEof`/`tls handshake eof`,
+  `MuxTaskEnded`, `Multiplexor task ended`, a relay timeout, a reset or closed socket. An `HTTP
+  4xx/5xx` answer is never one, so a refusal is still reported at once;
+- `LA` repairs through a module-scope `__relayRepair` - a name its own parameter cannot shadow -
+  and tries twice with a 250 ms gap instead of once;
+- the second repair may rotate: `repairRelay(true)` rebuilds, and when that rebuild fails the same
+  way it asks `window.WispRelays.probeBest` for another relay (falling back to the next entry in the
+  launcher's list), switches with `switchRelay` under an 8 s bound, and rebuilds on that one;
+- the account chain rotates the relay after its second failed rebuild;
+- both panels call `describeError`: a sentence ("the relay kept failing this request (TLS handshake)
+  after retrying on another relay - please try again") instead of the Rust error, and the Wisp
+  Server field repairs once more before it reports anything.
+
+`test/relay-stress.test.mjs` runs the bundle's own fetch under load: 120 concurrent requests whose
+relay fails the first two attempts of every request all complete (360 attempts, 240 repairs); 40
+requests against a relay that never works all reject after exactly three attempts each and none
+hang; a 404 is sent once; a repair asked to rotate lands on the next relay in the list, and a repair
+without the flag never switches one.
+
 ## Joining a Java server without touching its entry
 
 Three separate things had to line up, and each one was measured before it was believed:
