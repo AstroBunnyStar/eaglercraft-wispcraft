@@ -45,7 +45,7 @@ const WI = sliceClass("class WI{");
 const gateFrom = js.indexOf("A.__connects=0,A.__idleWaiters=[]");
 const gateTo = js.indexOf("A.setWispUrl=TI,");
 const gate = js.slice(gateFrom, gateTo);
-if (gateFrom < 0 || gateTo < 0 || !gate.includes("A.switchRelay=function(url){")) {
+if (gateFrom < 0 || gateTo < 0 || !/A\.switchRelay=function\(url(,sessionOnly)?\)\{/.test(gate)) {
   throw new Error("could not extract the gate block");
 }
 
@@ -454,6 +454,28 @@ test("java stream: a ping is not probed, a join is, and a failed dial closes the
       ok && ok.ok === true && ctx.log.includes("init:wss://new.example/wisp/") && ctx.log.includes("replace_stream_provider"),
       JSON.stringify(ok));
     check("the client's relay really changed", A.wispUrl === "wss://new.example/wisp/", A.wispUrl);
+
+    /* a rebuild that fails - a relay that cannot be built at all - must not strand the session on it */
+    {
+      ctx.log.length = 0;
+      let writes = 0;
+      ctx.localStorage = { getItem: () => null, setItem: () => { writes++; } };
+      const real = ctx.KA.replace_stream_provider;
+      let n = 0;
+      ctx.KA.replace_stream_provider = async () => {
+        if (++n === 1) throw new Error("closure invoked recursively or after being dropped");
+        return real();
+      };
+      const res = await A.switchRelay("wss://dead.example/wisp/", true);
+      check("a switch that cannot rebuild is refused", res && res.ok === false && res.restored === true, JSON.stringify(res));
+      check("and the client is back on the relay it came from", A.wispUrl === "wss://new.example/wisp/", A.wispUrl);
+      const afterDead = ctx.log.slice(ctx.log.indexOf("init:wss://dead.example/wisp/")).join(" ");
+      check("it rebuilds on that relay",
+        afterDead.includes("init:wss://new.example/wisp/") && afterDead.includes("replace_stream_provider"),
+        ctx.log.join(" "));
+      check("a refused switch writes no saved relay", writes === 0, String(writes));
+      ctx.KA.replace_stream_provider = real;
+    }
 
     /* a connect that arrives mid-switch is held, then released */
     ctx.log.length = 0;

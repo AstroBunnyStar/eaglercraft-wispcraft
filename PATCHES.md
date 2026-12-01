@@ -771,6 +771,17 @@ Patch 22:
   way it asks `window.WispRelays.probeBest` for another relay (falling back to the next entry in the
   launcher's list, which `window.WispRelays` now exports as `LIST`), switches with `switchRelay`
   under an 8 s bound, and rebuilds on that one;
+- **the rotation is for the session, not a choice the player made.** `switchRelay(url, sessionOnly)`
+  no longer writes `wispcraft_wispurl` unless it is asked to, rotation passes `true`, and it dropped
+  its own `WispRelays.set` call, so a moved session leaves the saved relay exactly as the player left
+  it. If the rotated relay cannot carry the request either, repair switches the session back to the
+  relay it started on (`home`) before it reports the failure, so the player is not parked on a relay
+  they never picked;
+- `switchRelay` no longer strands the session on a relay it could not build: it used to put the new
+  URL in `A.wispUrl` *before* the rebuild, so a relay that cannot be reached at all (or a wasm client
+  whose provider closure was dropped) left the client dialling a relay it never built - and the next
+  sign-in died with `websocket did not open`. It now rebuilds on the relay it came from and reports
+  `{ok:false, restored:true}`;
 - the account chain rotates the relay after its second failed rebuild;
 - both panels call `describeError`: a sentence ("the relay kept failing this request (TLS handshake)
   after retrying on another relay - please try again") instead of the Rust error, and the Wisp
@@ -779,8 +790,9 @@ Patch 22:
 `test/relay-stress.test.mjs` runs the bundle's own fetch under load: 120 concurrent requests whose
 relay fails the first two attempts of every request all complete (360 attempts, 240 repairs); 40
 requests against a relay that never works all reject after exactly three attempts each and none
-hang; a 404 is sent once; a repair asked to rotate lands on the next relay in the list, and a repair
-without the flag never switches one.
+hang; a 404 is sent once; a repair asked to rotate lands on the next relay in the list through a
+session-only move, a repair without the flag never switches one, and a rotation that fails on the new
+relay moves the session back to the player's relay without ever writing their saved choice.
 
 ## Joining a Java server without touching its entry
 

@@ -38,7 +38,7 @@ const relayFetch = js.slice(laAt, laEnd);
 
 /* the helpers run against a page that has the launcher's relay list */
 function helperHarness(plan, relays) {
-  const state = { switches: [], repairs: 0, url: "wss://relay-a/wisp/" };
+  const state = { switches: [], sessionOnly: [], repairs: 0, url: "wss://relay-a/wisp/", stored: undefined };
   const ctx = {
     Promise, String, Error, Object, Array, JSON, console,
     /* repair's backoff must not wait: run it on the microtask queue */
@@ -59,7 +59,14 @@ function helperHarness(plan, relays) {
   ctx.A = {
     get wispUrl() { return state.url; },
     set wispUrl(v) { state.url = v; },
-    switchRelay: (u) => { state.switches.push(u); state.url = u; return Promise.resolve({ ok: true, relay: u }); },
+    /* second argument is the bundle's session-only flag: true means "do not adopt this" */
+    switchRelay: (u, sessionOnly) => {
+      state.switches.push(u);
+      state.sessionOnly.push(!!sessionOnly);
+      state.url = u;
+      if (!sessionOnly) state.stored = u;
+      return Promise.resolve({ ok: true, relay: u });
+    },
   };
   vm.createContext(ctx);
   vm.runInContext(`${helpers}\nglobalThis.__A = A;`, ctx);
@@ -138,6 +145,29 @@ test("a repair asked to rotate finishes on another relay", async () => {
   assert.equal(h.state.switches.length, 1, `switched ${h.state.switches.length} times`);
   assert.equal(h.state.switches[0], "wss://relay-b/wisp/", "the next relay from the launcher's list");
   assert.equal(h.state.url, "wss://relay-b/wisp/");
+  assert.deepEqual(h.state.sessionOnly, [true], "the move is for this session only");
+  assert.equal(h.state.stored, undefined, "the player's saved relay was not adopted");
+});
+
+test("a rotated relay that cannot carry the request puts the session back", async () => {
+  /* the saved relay drops the handshake, relay-b drops it too: the session must end where it started */
+  const h = helperHarness({ replace: () => Promise.reject(new Error(TLS_EOF)) });
+  const out = await h.A.repairRelay(true);
+  assert.equal(typeof out, "string", "the caller learns it failed");
+  assert.deepEqual(h.state.switches, ["wss://relay-b/wisp/", "wss://relay-a/wisp/"], "moved, then moved back");
+  assert.deepEqual(h.state.sessionOnly, [true, true], "the move back is session-only too");
+  assert.equal(h.state.url, "wss://relay-a/wisp/", "the session is on the player's relay again");
+  assert.equal(h.state.stored, undefined, "and their saved choice was never touched");
+});
+
+test("the rotate helper neither adopts nor persists the relay it moves to", () => {
+  const at = js.indexOf("A.__relayRotate=async function(){");
+  const rotate = js.slice(at, js.indexOf("A.repairRelay=function(", at));
+  assert.match(rotate, /A\.switchRelay\(next,true\)/, "rotation asks for a session-only move");
+  assert.doesNotMatch(rotate, /R\.set\(/, "rotation must not save the relay it picked");
+  const swAt = js.indexOf("A.switchRelay=function(");
+  const sw = js.slice(swAt, js.indexOf("A.__relaySwitch", swAt));
+  assert.match(sw, /if\(!sessionOnly\)try\{localStorage\.setItem/, "switchRelay writes only when asked to adopt");
 });
 
 test("rotation can name a relay from a probe when the list is not exported", async () => {
