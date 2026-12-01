@@ -37,7 +37,7 @@ if (laAt < 0 || laEnd < 0) throw new Error("could not extract the relay fetch");
 const relayFetch = js.slice(laAt, laEnd);
 
 /* the helpers run against a page that has the launcher's relay list */
-function helperHarness(plan, relays) {
+function helperHarness(plan, relays, opts = {}) {
   const state = { switches: [], sessionOnly: [], repairs: 0, url: "wss://relay-a/wisp/", stored: undefined };
   const ctx = {
     Promise, String, Error, Object, Array, JSON, console,
@@ -63,6 +63,8 @@ function helperHarness(plan, relays) {
     switchRelay: (u, sessionOnly) => {
       state.switches.push(u);
       state.sessionOnly.push(!!sessionOnly);
+      if (opts.hangRestore && u === "wss://relay-a/wisp/") return new Promise(() => {});
+      if (opts.throwRestore && u === "wss://relay-a/wisp/") return Promise.reject(new Error("the old relay did not answer"));
       state.url = u;
       if (!sessionOnly) state.stored = u;
       return Promise.resolve({ ok: true, relay: u });
@@ -168,6 +170,33 @@ test("a rotated relay that cannot carry the request puts the session back", asyn
   assert.deepEqual(h.state.sessionOnly, [true, true], "the move back is session-only too");
   assert.equal(h.state.url, "wss://relay-a/wisp/", "the session is on the player's relay again");
   assert.equal(h.state.stored, undefined, "and their saved choice was never touched");
+});
+
+test("a restore that never finishes cannot hang the repair", async () => {
+  /* relay-a drops the request, the rotation moves to relay-b, relay-b drops it too, and the switch
+     back to relay-a never settles: the repair must still resolve, and say so */
+  const h = helperHarness({ replace: () => Promise.reject(new Error(TLS_EOF)) }, null, { hangRestore: true });
+  const out = await h.A.repairRelay(true);
+  assert.equal(typeof out, "string", "the caller is answered");
+  assert.match(out, /could not be moved back to your relay/, out);
+  assert.equal(h.A.__relayRestore.ok, false, "the failed restore is recorded");
+  assert.equal(h.A.__relayRestore.home, "wss://relay-a/wisp/");
+  assert.match(String(h.A.__relayRestore.why), /did not finish/, String(h.A.__relayRestore.why));
+});
+
+test("a restore that throws is reported, not swallowed", async () => {
+  const h = helperHarness({ replace: () => Promise.reject(new Error(TLS_EOF)) }, null, { throwRestore: true });
+  const out = await h.A.repairRelay(true);
+  assert.match(out, /could not be moved back to your relay/, out);
+  assert.equal(h.A.__relayRestore.ok, false);
+  assert.match(String(h.A.__relayRestore.why), /did not answer/, String(h.A.__relayRestore.why));
+});
+
+test("a restore that works is recorded as such and adds no noise", async () => {
+  const h = helperHarness({ replace: () => Promise.reject(new Error(TLS_EOF)) });
+  const out = await h.A.repairRelay(true);
+  assert.equal(h.A.__relayRestore.ok, true, JSON.stringify(h.A.__relayRestore));
+  assert.doesNotMatch(out, /could not be moved back/, out);
 });
 
 test("the rotate helper neither adopts nor persists the relay it moves to", () => {
