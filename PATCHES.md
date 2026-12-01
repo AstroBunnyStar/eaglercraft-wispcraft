@@ -361,6 +361,15 @@ Reproduced and re-checked in Chrome by making `fetch` never settle for those two
 change the log stopped at `L:[shell] wasm compileStreaming path OK` with no canvas; after it, the
 client reaches its title screen with the same two fetches still hanging.
 
+The same pane showed the other half of the stall: a hidden or occluded tab clamps `setTimeout` to
+roughly a minute. Measured there, `setTimeout(250)` had still not fired after ten seconds - and the
+boot path was made of those ticks: one base64 line per payload chunk, a paint before Java starts,
+then a poll for the first frame. So even a healthy client could sit on the splash for minutes with
+no canvas and no worker. Payload chunks and the start of Java now yield through a message task
+(`window.__eaglerSoon`, a `MessageChannel`), which is not a timer and is not clamped, and the splash
+is revealed by watching `window.__eaglerGameReady` - an accessor, so Java's own assignment hits it -
+instead of polling for it.
+
 ## What is *not* in the bundle
 
 These survive a `wispcraft.js` swap and need no re-patching:

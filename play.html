@@ -1399,6 +1399,21 @@ UPBR6ugOdR8RA4IaTXIAwRRRDiAoBikHENSElAMISkNKA1Q7FCJ9lVmeklSN0JrSYMBnd9AXqKB4BEI8
     return out;
   }
 
+  /* A hidden or occluded tab clamps setTimeout to about a minute. This page's boot is built out of
+     short yields - one base64 line per tick here, a paint before Java starts - so in such a tab the
+     client sat on its splash for minutes with no canvas and no worker. A message task is not a
+     timer, so it is not clamped, and the browser still paints and handles input between chunks. */
+  var soonChannel = new MessageChannel();
+  var soonQueue = [];
+  soonChannel.port1.onmessage = function () {
+    var next = soonQueue.shift();
+    if (next) next();
+  };
+  window.__eaglerSoon = function (fn) {
+    soonQueue.push(fn);
+    soonChannel.port2.postMessage(0);
+  };
+
   function decodePayloadAsync(id) {
     if (inlinePayloadCache[id]) return inlinePayloadCache[id];
     var node = document.getElementById(id);
@@ -1430,12 +1445,12 @@ UPBR6ugOdR8RA4IaTXIAwRRRDiAoBikHENSElAMISkNKA1Q7FCJ9lVmeklSN0JrSYMBnd9AXqKB4BEI8
           offset += binary.length;
           binary = "";
           start = end + 1;
-          setTimeout(step, 0);
+          window.__eaglerSoon(step);
         } catch (ex) {
           reject(ex);
         }
       }
-      setTimeout(step, 0);
+      window.__eaglerSoon(step);
     }).then(function (buffer) {
       delete inlinePayloadCache[id];
       inlinePayloadCacheBytes -= size;
@@ -2229,6 +2244,26 @@ var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;le
 				const load = document.getElementById("loading_screen");
 				const t0 = Date.now();
 				let eagtekGone = false;
+				function reveal() {
+					if (eagtekGone) return;
+					window.__eaglerCrashJournal.stage("game-ready");
+					eagtekGone = true;
+					if (load) {
+						load.classList.add("is-ready");
+						setTimeout(function () { load.style.display = "none"; }, 200);
+					}
+					document.body.style.backgroundColor = "black";
+				}
+				// Java sets this flag from inside main(), so watching the assignment reveals the first frame
+				// at once; polling for it would wait a clamped timer in a hidden tab.
+				try {
+					let ready = false;
+					Object.defineProperty(window, "__eaglerGameReady", {
+						configurable: true,
+						get: function () { return ready; },
+						set: function (v) { ready = v; if (v === true) reveal(); },
+					});
+				} catch (e) {}
 				(function poll() {
 					const crashed = document.querySelector("._eaglercraftX_crash_element");
 					if (crashed !== null || Date.now() - t0 > 300000) {
@@ -2236,23 +2271,15 @@ var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;le
 						document.body.style.backgroundColor = "black";
 						return;
 					}
-					// The first real frame is Minecraft's native red Mojang loading
-					// overlay. Fade the 1.8 Wasm-GC shell away to reveal it.
-					if (!eagtekGone && window.__eaglerGameReady === true) {
-						window.__eaglerCrashJournal.stage("game-ready");
-						eagtekGone = true;
-						if (load) {
-							load.classList.add("is-ready");
-							setTimeout(function () { load.style.display = "none"; }, 200);
-						}
-						document.body.style.backgroundColor = "black";
+					if (window.__eaglerGameReady === true) {
+						reveal();
 						return;
 					}
 					setTimeout(poll, 150);
 				})();
 
 				// Let the early-load layer paint before synchronous startup.
-				setTimeout(() => {
+				window.__eaglerSoon(() => {
 					try {
 						window.__eaglerCrashJournal.stage("java-main");
 						main([]);
@@ -2262,7 +2289,7 @@ var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;le
 						console.error("SHELL_ERR " + window.__err + (e && e.stack ? "\n" + e.stack : ""));
 						window.__eaglerShowShellCrash(e);
 					}
-				}, 60);
+				});
 			} catch (e) {
 				window.__err = (e && (e.name + ": " + e.message)) || String(e);
 				console.error("SHELL_ERR " + window.__err + (e && e.stack ? "\n" + e.stack : ""));
