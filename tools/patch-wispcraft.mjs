@@ -377,7 +377,7 @@ if (js.includes(SWITCH_MARKER) && js.includes(GATE_MARKER)) {
     "A.__idleWaiters.push(function(){if(!d){d=1,clearTimeout(t),res(true)}})})};" +
     "A.__releaseConnects=function(){var w=A.__connectWaiters;A.__connectWaiters=[];for(var i=0;i<w.length;i++)w[i]()};";
   const switchSrc =
-    "A.switchRelay=function(url){" +
+    "A.switchRelay=function(url,sessionOnly){" +
     "var run=function(){var prev=A.wispUrl;return (async function(){" +
     /* the boot build may still be in flight; it resolves this promise and would otherwise do so
        again after the rebuild, leaving the two clients swapped */
@@ -391,8 +391,14 @@ if (js.includes(SWITCH_MARKER) && js.includes(GATE_MARKER)) {
     "try{" +
     `A.wispUrl=want,${readyPromise}=new Promise(function(r){${resolver}=r}),${initFn}(want),` +
     `await ${readyPromise},await ${client}.replace_stream_provider();` +
-    'try{localStorage.setItem("wispcraft_wispurl",want)}catch(e){}' +
-    "return {ok:true,relay:want,previous:prev}" +
+    /* sessionOnly: move this tab, leave the player's saved relay alone */
+    'if(!sessionOnly)try{localStorage.setItem("wispcraft_wispurl",want)}catch(e){}' +
+    "return {ok:true,relay:want,previous:prev}}" +
+    /* a rebuild that failed has already put `want` in `A.wispUrl`: go back to the relay this session
+       came from and rebuild there, so a relay that cannot be built is a refusal, not a dead session */
+    `catch(err){A.wispUrl=prev;try{${readyPromise}=new Promise(function(r){${resolver}=r}),${initFn}(prev),` +
+    `await ${readyPromise},await ${client}.replace_stream_provider()}catch(_){}` +
+    "return {ok:false,why:String((err&&err.message)||err),relay:prev,restored:!0}}" +
     "}finally{A.__switching=!1,A.__releaseConnects()}" +
     "})()};" +
     "var p=(A.__relaySwitch||Promise.resolve()).then(run);" +
@@ -1212,15 +1218,33 @@ const REPAIR_OLD =
   "try{SA=new Promise(function(r){yA=r}),JA(A.wispUrl),await SA,await KA.replace_stream_provider();" +
   "return true}catch(e){return String((e&&e.message)||e)}})();" +
   "p.then(function(){if(A.__repairPending===p)A.__repairPending=null})}return A.__repairPending};";
+/* Rotation is the client's own business, not a choice the player made: it moves the live session and
+   never writes the saved relay, and if the relay it moved to cannot carry the request either, the
+   session goes back to the player's own relay so a failed sign-in does not leave them somewhere
+   random. `home` is whatever the client was dialing when repair started. */
 const REPAIR_NEW =
   "A.repairRelay=function(rotate){if(!A.__repairPending){var p=A.__repairPending=(async function(){" +
+  "var home=A.wispUrl,moved=null,why=\"\";" +
   "var one=async function(){SA=new Promise(function(r){yA=r}),JA(A.wispUrl),await SA,await KA.replace_stream_provider()};" +
-  "var tries=rotate?3:2;" +
-  "for(var n=0;n<tries;n++){try{await one();return true}catch(e){var why=String((e&&e.message)||e);" +
-  "if(!A.__relayFault(e)||n===tries-1)return why;" +
-  "if(rotate){try{if(await A.__relayRotate())continue}catch(_){}}" +
-  "await new Promise(function(r){setTimeout(r,200)})}}return true})();" +
+  "for(var n=0;n<2;n++){try{await one();return true}catch(e){why=String((e&&e.message)||e);" +
+  "if(!A.__relayFault(e))return why;" +
+  "if(rotate&&!moved&&n<1){try{var to=await A.__relayRotate();if(to){moved=to;continue}}catch(_){}}" +
+  "if(n===1)break;await new Promise(function(r){setTimeout(r,200)})}}" +
+  /* restore whenever the session is not where it started - a rotation that never completed still may
+     have moved `A.wispUrl` before its rebuild threw */
+  "if(home&&A.wispUrl!==home){try{await A.switchRelay(home,true)}catch(_){}}" +
+  "return why})();" +
   "p.then(function(){if(A.__repairPending===p)A.__repairPending=null})}return A.__repairPending};";
+/* the rotate helper returns the relay it moved to (or null) so repair knows there is something to
+   restore; `switchRelay(next,true)` marks the move as session-only */
+const RELAY_ROTATE_FN =
+  "A.__relayRotate=async function(){" +
+  "var R=typeof window!==\"undefined\"&&window.WispRelays,cur=A.wispUrl,next=null;if(!R)return null;" +
+  "try{if(typeof R.probeBest===\"function\"){var b=await Promise.race([R.probeBest(3000,300,false),new Promise(function(r){setTimeout(function(){r(null)},4000)})]);if(b&&b.url&&b.url!==cur)next=b.url}}catch(e){}" +
+  "if(!next&&R.LIST){for(var i=0;i<R.LIST.length;i++){var u=R.LIST[i];if(u!==cur){next=u;break}}}" +
+  "if(!next||next===cur)return null;" +
+  "try{var res=await Promise.race([A.switchRelay(next,true),new Promise(function(r){setTimeout(function(){r({ok:false})},8000)})]);if(res&&res.ok)return next}catch(e){}" +
+  "return null};";
 /* `LA` used to rebuild the multiplexor once and send again; a relay that drops every handshake needs
    a second repair, and the second one may finish on a different relay entirely. */
 const LA_TAIL_OLD = "try{await A.repairRelay()}catch(_){}return await __f()}}";
@@ -1250,21 +1274,74 @@ if (js.includes("function __relayRepair(") && js.includes(REPAIR_NEW) && js.incl
   lines.push("[skip] relay ladder: the repair helper or the relay fetch was not in the expected shape");
 }
 
-/* the launcher's relay list is exported as `LIST`; a rotation that insisted on it never ran on a page
-   whose copy predated that export, and probing alone is not enough to name a next relay */
-const ROTATE_GUARD_OLD = "if(!R||!R.LIST)return false;";
-const ROTATE_GUARD_NEW = "if(!R)return false;";
-const ROTATE_LIST_OLD = "if(!next){for(var i=0;i<R.LIST.length;i++)";
-const ROTATE_LIST_NEW = "if(!next&&R.LIST){for(var i=0;i<R.LIST.length;i++)";
-if (js.includes(ROTATE_GUARD_NEW) && js.includes(ROTATE_LIST_NEW)) {
-  lines.push("[ok]   rotation names another relay from the launcher's list");
-} else if (js.includes(ROTATE_GUARD_OLD) && js.includes(ROTATE_LIST_OLD)) {
-  js = js.split(ROTATE_GUARD_OLD).join(ROTATE_GUARD_NEW);
-  js = js.split(ROTATE_LIST_OLD).join(ROTATE_LIST_NEW);
-  changed++;
-  lines.push("[fix]  rotation falls back to the launcher's relay list, not only to a probe");
+/* the rotation helper and the repair ladder in one place, whatever shape the bundle arrived in: an
+   earlier rotate insisted on an exported `LIST` (so it never ran), called `R.set` (so it adopted the
+   relay the player never chose), and left the session there when the rotated relay failed too */
+const rotAt = js.indexOf("A.__relayRotate=async function(){");
+const repAt = rotAt < 0 ? -1 : js.indexOf("A.repairRelay=function(", rotAt);
+const repEndTag = "return A.__repairPending};";
+const repEnd = repAt < 0 ? -1 : js.indexOf(repEndTag, repAt);
+if (rotAt < 0 || repAt < 0 || repEnd < 0) {
+  lines.push("[skip] rotation and repair: the relay helpers were not in the expected shape");
 } else {
-  lines.push("[skip] rotation source: the relay helper was not in the expected shape");
+  const end = repEnd + repEndTag.length;
+  if (js.slice(rotAt, repAt) === RELAY_ROTATE_FN && js.slice(repAt, end) === REPAIR_NEW) {
+    lines.push("[ok]   a rotated relay carries this session only, and a failed move is undone");
+  } else {
+    js = js.slice(0, rotAt) + RELAY_ROTATE_FN + REPAIR_NEW + js.slice(end);
+    changed++;
+    lines.push("[fix]  a rotated relay carries this session only, and a failed move is undone");
+  }
+}
+
+/* `switchRelay` persisted every relay it moved to, so any rotation became the player's saved relay.
+   It now takes a second argument: session-only moves leave the stored choice untouched. */
+const SWITCH_SIG_OLD = "A.switchRelay=function(url){";
+const SWITCH_SIG_NEW = "A.switchRelay=function(url,sessionOnly){";
+const SWITCH_WRITE_OLD = 'try{localStorage.setItem("wispcraft_wispurl",want)}catch(e){}';
+const SWITCH_WRITE_NEW = 'if(!sessionOnly)try{localStorage.setItem("wispcraft_wispurl",want)}catch(e){}';
+if (js.includes(SWITCH_SIG_NEW) && js.includes(SWITCH_WRITE_NEW)) {
+  lines.push("[ok]   switching a relay can leave the player's saved choice alone");
+} else if (js.includes(SWITCH_SIG_OLD) && js.includes(SWITCH_WRITE_OLD)) {
+  js = js.split(SWITCH_SIG_OLD).join(SWITCH_SIG_NEW);
+  js = js.split(SWITCH_WRITE_OLD).join(SWITCH_WRITE_NEW);
+  changed++;
+  lines.push("[fix]  switching a relay can leave the player's saved choice alone");
+} else {
+  lines.push("[skip] switchRelay: the runtime switch was not in the expected shape");
+}
+
+/* `switchRelay` put the new URL in `A.wispUrl` BEFORE it rebuilt the client, so a rebuild that threw -
+   a relay that cannot be reached at all, or a wasm client whose provider closure was dropped - left the
+   session dialling a relay it never built, with `wispUrl` lying about it. It now rebuilds on the relay
+   it came from and reports the refusal. */
+const SWITCH_RB_NEEDLE = "return {ok:true,relay:want,previous:prev}}finally{";
+/* the rebuild statement is copied out of the bundle's own switch, with `want` swapped for `prev`, so
+   the restore uses exactly the identifiers that build already uses */
+function switchRestoreCatch(src) {
+  const swAt = src.indexOf("A.switchRelay=function(");
+  const swEnd = src.indexOf("var p=(A.__relaySwitch||Promise.resolve()).then(run)", swAt);
+  if (swAt < 0 || swEnd < swAt) return null;
+  const fn = src.slice(swAt, swEnd);
+  const from = fn.indexOf("A.wispUrl=want,");
+  const toMark = "replace_stream_provider();";
+  const to = from < 0 ? -1 : fn.indexOf(toMark, from);
+  if (from < 0 || to < 0) return null;
+  const build = fn.slice(from, to + toMark.length).split("want").join("prev");
+  return (
+    "catch(err){A.wispUrl=prev;try{" + build + "}catch(_){}" +
+    "return {ok:false,why:String((err&&err.message)||err),relay:prev,restored:!0}}"
+  );
+}
+const switchCatch = switchRestoreCatch(js);
+if (js.includes("restored:!0}}finally{")) {
+  lines.push("[ok]   a relay that cannot be built leaves the session on the relay it came from");
+} else if (js.includes(SWITCH_RB_NEEDLE) && switchCatch) {
+  js = js.split(SWITCH_RB_NEEDLE).join("return {ok:true,relay:want,previous:prev}}" + switchCatch + "finally{");
+  changed++;
+  lines.push("[fix]  a relay that cannot be built leaves the session on the relay it came from");
+} else {
+  lines.push("[skip] switch rollback: the switch was not in the expected shape");
 }
 
 /* the account chain rebuilt the same relay on every attempt; after the second failure it rotates */
