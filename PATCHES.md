@@ -344,6 +344,23 @@ profile: `play.html?servers=1` -> picker over the splash -> **Play** on BlocksMC
 boots -> Multiplayer lists `ccc.blocksmc.com` (475/10000, live BlocksMC MOTD) -> **Join Server** ->
 in world; a plain `play.html` still boots directly.
 
+### The splash cannot hang on the worker images
+
+The shell compiles three wasm images: the client (`classes.wasm`) and the two worker images
+(`mesh-worker.wasm`, `server-worker.wasm`). Only the first is needed to reach the title screen, but
+the shell used to `await Promise.all([...])` on the worker pair before calling `main([])` - so a
+worker compile that never settled left the page on `#loading_screen` for ever: no canvas, no worker,
+no error, and nothing on screen naming the step. It now waits at most 30 s for those two, starts the
+client without them, and publishes them to `window.__eaglerMeshWasmModule` /
+`window.__eaglerServerWasmModule` when they arrive (the client reads those globals when it spawns a
+worker, not before). The splash names the stage now (`Compiling the client…`, `Starting the
+client…`), and the shell log records the timeout as `W:[shell] worker Wasm still compiling after
+30s; starting the client without waiting for it`.
+
+Reproduced and re-checked in Chrome by making `fetch` never settle for those two names: before the
+change the log stopped at `L:[shell] wasm compileStreaming path OK` with no canvas; after it, the
+client reaches its title screen with the same two fetches still hanging.
+
 ## What is *not* in the bundle
 
 These survive a `wispcraft.js` swap and need no re-patching:

@@ -2467,6 +2467,7 @@ var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;le
 							return null;
 						}
 					}) : Promise.resolve(null);
+					window.__eaglerBoot(1, "Compiling the client…");
 					try {
 						module = await WebAssembly.compileStreaming(fetch("classes.wasm?v=9d8d24daebd67962"), { builtins: ["js-string"] });
 						window.__log.push("L:[shell] wasm compileStreaming path OK");
@@ -2477,21 +2478,42 @@ var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;le
 						window.__log.push("L:[shell] fetched classes.wasm " + bytes.byteLength + " bytes");
 						module = await WebAssembly.compile(bytes, { builtins: ["js-string"] });
 					}
-					// Finish the two worker images concurrently with the full client. Keep the
-					// large client module local; worker bootstrap reads the smaller globals.
-					const workerModules = await Promise.all([meshModulePromise, serverModulePromise]);
+					// The worker images compile alongside the client, but the title screen does not need
+					// them. Awaiting them without a deadline held main([]) forever whenever one of those
+					// compiles stalled, which looks exactly like a dead splash: no canvas, no worker, no
+					// error. So they are waited for only so long, and published to the spawn-time globals
+					// whenever they land - the client reads those globals when it spawns a worker.
+					const workerModules = await Promise.race([
+						Promise.all([meshModulePromise, serverModulePromise]),
+						new Promise((resolve) => setTimeout(() => resolve(null), 30000)),
+					]);
 					window.__eaglerWasmModule = module;
 					window.__eagReleaseInlineWasm();
-					window.__eaglerMeshWasmModule = workerModules[0];
-					window.__eaglerServerWasmModule = workerModules[1];
-					window.__log.push(true
-						? "L:[shell] dedicated mesh + server Wasm compiled"
-						: "L:[shell] dedicated mesh Wasm + shared full-image server module compiled");
+					if (workerModules) {
+						window.__eaglerMeshWasmModule = workerModules[0];
+						window.__eaglerServerWasmModule = workerModules[1];
+						window.__log.push(true
+							? "L:[shell] dedicated mesh + server Wasm compiled"
+							: "L:[shell] dedicated mesh Wasm + shared full-image server module compiled");
+					} else {
+						// Slow or stuck: start the client now and hand the images over when they arrive.
+						window.__eaglerMeshWasmModule = null;
+						window.__eaglerServerWasmModule = null;
+						window.__log.push("W:[shell] worker Wasm still compiling after 30s; starting the client without waiting for it");
+						Promise.all([meshModulePromise, serverModulePromise]).then(function (m) {
+							window.__eaglerMeshWasmModule = m[0];
+							window.__eaglerServerWasmModule = m[1];
+							window.__log.push("L:[shell] worker Wasm published after the client started");
+						}, function (e) {
+							window.__log.push("W:[shell] worker Wasm unavailable (" + e + "); a spawned worker falls back to the full image");
+						});
+					}
 					window.__eaglerWasmRuntimeURL = null;
 					window.__eaglerWasmWorkerBootstrapURL = (window.__eaglerInlineWorkerBlobURL || new URL("worker-bootstrap.js", location.href).href);
 					if (typeof window.__eaglerWasmServerWorkerBootstrapURL !== "string") {
 						window.__eaglerWasmServerWorkerBootstrapURL = window.__eaglerWasmWorkerBootstrapURL;
 					}
+					window.__eaglerBoot(4, "Starting the client…");
 					tv = await window.__eaglerWasmGCInstantiate(module, { installImports(i) {} });
 				} catch (helperErr) {
 					// Fall back to TeaVM loading without workers.
