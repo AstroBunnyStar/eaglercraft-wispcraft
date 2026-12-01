@@ -394,7 +394,9 @@ window.WispRelays = (function () {
     });
   }
 
-  return { DEFAULT: DEFAULT, host: host, stored: stored, current: current,
+  /* LIST is exported because the client rotates away from a relay that keeps failing a request and
+     has to name a next one even when no probe answers; the order here is that fallback order. */
+  return { DEFAULT: DEFAULT, LIST: LIST, host: host, stored: stored, current: current,
            set: set, clear: clear, probe: probe, probeSignIn: probeSignIn,
            probeAll: probeAll, probeBest: probeBest, signinHost: SIGNIN_HOST,
            signinHello: helloBytes, tlsVerdict: tlsVerdict };

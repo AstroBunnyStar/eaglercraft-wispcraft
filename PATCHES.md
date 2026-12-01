@@ -769,7 +769,8 @@ Patch 22:
   and tries twice with a 250 ms gap instead of once;
 - the second repair may rotate: `repairRelay(true)` rebuilds, and when that rebuild fails the same
   way it asks `window.WispRelays.probeBest` for another relay (falling back to the next entry in the
-  launcher's list), switches with `switchRelay` under an 8 s bound, and rebuilds on that one;
+  launcher's list, which `window.WispRelays` now exports as `LIST`), switches with `switchRelay`
+  under an 8 s bound, and rebuilds on that one;
 - the account chain rotates the relay after its second failed rebuild;
 - both panels call `describeError`: a sentence ("the relay kept failing this request (TLS handshake)
   after retrying on another relay - please try again") instead of the Rust error, and the Wisp
