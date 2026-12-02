@@ -473,20 +473,26 @@ older than the window (one reload).
 ### The boot line that says whether the page reloaded itself (2026-12-02)
 
 "It just keeps refreshing" cannot be settled from memory: this page reloads itself for three recorded
-reasons, and a browser that discards and reopens a tab reloads it too. `play.html` keeps
-`wispcraft_boot_log` (`{n, at}`, in `localStorage` and in `sessionStorage` when that refuses the
-write) and counts every boot; `safeReload()` writes its reason to `wispcraft_reload_reason` before
-reloading, and the next boot consumes it. A line at the bottom left, the same text on
-`window.__wispcraftBoot` and one `console.info` read:
+reasons, and a browser that discards and reopens a tab reloads it too. `play.html` keeps one record,
+`wispcraft_boot_log` (`{n, at, why}`), and counts every boot; `safeReload()` writes its reason into
+`why` before reloading, and the next boot consumes it. The record goes to `localStorage`, then
+`sessionStorage`, then a cookie, then the URL hash (`#wispcraft_boot=…`) — a page opened from a
+downloaded file is `file://`, where the first three are refused and a hash survives the reload. A
+store counts only if it hands the same text back, so a blocked cookie reports `this browser keeps no
+count` instead of counting to one forever. When it has something to say, the line is drawn at the
+bottom left, with the same text on `window.__wispcraftBoot` (`window.__wispcraftBootShown` says
+whether it was drawn) and one `console.info`:
 
 ```
 wispcraft boot 7 · previous boot 2s ago · last self-reload: skin
 ```
 
 `last self-reload` is `skin`, `name`, `sign-in` or `none`. A count that climbs with `none` behind it
-is not this code reloading the page, and `this browser keeps no count` means neither store would hold
-the tally - on that device the counter can only ever read 1. `test/seed-and-blob.test.mjs` covers a
-first boot and a boot that follows a recorded reason.
+is not this code reloading the page, and `this browser keeps no count` means no store held the tally.
+The line stays off the screen on a first boot with nothing recorded, so an ordinary visit is
+unchanged; it appears from the second boot, with a recorded reason, or when the store would not keep
+it. `test/seed-and-blob.test.mjs` covers a first boot (counted, not drawn), a boot that follows a
+recorded reason, and both fallbacks.
 
 ### The Player Skin picker (`play.html` head script)
 
