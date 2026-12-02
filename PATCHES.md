@@ -452,17 +452,23 @@ parse with a fresh guest profile, which is exactly the state this pinning exists
 
 The head script reloads the tab for three reasons: to show a skin the client read before the texture
 arrived, to replace a guest name the engine wrote at boot, and to start the client once an account
-appears. Each was guarded by a `sessionStorage` key, but the read sat inside a `try` and the
-`location.reload()` outside it, so a store that answers reads and throws on writes — Safari in
-private mode, or any page opened from a downloaded file — reloaded again on every page load: a tab
-that refreshes without end, which is what a school machine with storage turned off shows.
+appears. Each was guarded by a `sessionStorage` key, and a store that answers reads and throws on
+writes — Safari in private mode, or any page opened from a downloaded file — was handled differently
+at each site. The skin seed kept the guard write and its `location.reload()` in one `try`, so a throw
+aborted it in the `catch`; the name fix caught the throw, set `done`, and skipped the reload too. Only
+`reloadOnce()` read its guard in a `try` that swallowed the throw and then called `location.reload()`
+outside it, so that one did reload on such a device — once per page load, because a signed-in boot
+installs no sign-in watcher and the next load never reaches it. None of the three could refresh a tab
+without end.
 
 All three now go through `safeReload(reason)`: it refuses while a device code is on screen, it writes
 the guard and **returns without reloading if that write throws**, and it counts every reload in a
 ten-minute window (`wispcraft_reload_log`, at most six) so even a recorded reason cannot add up to a
-storm. A refused reload says why on the console, and in the panel's status line when that is empty.
-`test/seed-and-blob.test.mjs` runs the head script against a read-only session store (no reload), a
-spent budget (no reload) and a log older than the window (one reload).
+storm. The guard is written only once the budget has room, so an attempt the budget refuses does not
+spend its reason's one recorded try. A refused reload says why on the console, and in the panel's
+status line when that is empty. `test/seed-and-blob.test.mjs` runs the head script against a read-only
+session store (no reload), a spent budget (no reload, and the guard is left unwritten) and a log
+older than the window (one reload).
 
 ### The Player Skin picker (`play.html` head script)
 

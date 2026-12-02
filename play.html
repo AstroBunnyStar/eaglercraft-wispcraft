@@ -9,11 +9,13 @@
 
   /* A reload is the one thing this page does that the player cannot undo, and the guards meant to keep
      it to one per session lived in storage that some devices refuse to write: Safari in private mode,
-     and any page opened from a downloaded file, let the read through and throw on the write, and the
-     old code fell straight through to location.reload() - a tab that refreshed itself without end,
-     which is what a school machine with storage turned off shows. A reload now needs a guard it could
-     actually record: if the write throws, the page does not reload at all. Every reload it does
-     perform is counted in a ten-minute window, so even a recorded reason cannot add up to a storm. */
+     and any page opened from a downloaded file, let the read through and throw on the write. The three
+     sites handled that throw differently: the skin seed put the guard and location.reload() in one try,
+     so it aborted in the catch, and the name fix set done and returned - both skipped the reload.
+     Only reloadOnce() swallowed the throw and reloaded anyway, once per page load, and a signed-in
+     boot installs no watcher, so the next load never reached it: none of them could refresh in a loop.
+     A reload now has to be one the page can record: safeReload refuses when the guard cannot be
+     written, and counts every reload in a ten-minute window so recorded reasons cannot add up. */
   var RELOAD_LOG = "wispcraft_reload_log", RELOAD_MAX = 6, RELOAD_WINDOW = 10 * 60 * 1000;
   function sayQuietly(text) {
     try { if (window.console && console.warn) console.warn("[wispcraft] " + text); } catch (e) {}
@@ -31,18 +33,19 @@
   }
   /* true only when this reload can be remembered - so it cannot repeat - and fits the budget */
   function reloadAllowed(reason) {
-    try {
-      if (sessionStorage.getItem(reason)) return false;
-      sessionStorage.setItem(reason, "1");
-    } catch (e) {
-      sayQuietly("this browser will not remember a reload, so the page is not reloading itself");
-      return false;
-    }
+    try { if (sessionStorage.getItem(reason)) return false; } catch (e) {}
     var log = reloadLog(), now = Date.now();
     log = log.filter(function (t) { return now - t < RELOAD_WINDOW; });
     if (log.length >= RELOAD_MAX) {
       sayQuietly("the page already reloaded " + log.length +
         " times in ten minutes, so it stopped - reload this tab yourself to continue");
+      return false;
+    }
+    /* the guard is written only once the budget has room, so an attempt the budget refuses does not
+       spend the one recorded try its reason is allowed for the session */
+    try { sessionStorage.setItem(reason, "1"); }
+    catch (e) {
+      sayQuietly("this browser will not remember a reload, so the page is not reloading itself");
       return false;
     }
     log.push(now);
