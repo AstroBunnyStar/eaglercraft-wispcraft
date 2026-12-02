@@ -448,6 +448,22 @@ byte-for-byte against a blob produced by the client.
 Do not hand-write extra fields into the blob: the client silently **replaces** a profile it cannot
 parse with a fresh guest profile, which is exactly the state this pinning exists to prevent.
 
+### A reload the page cannot remember must not happen (2026-12-02)
+
+The head script reloads the tab for three reasons: to show a skin the client read before the texture
+arrived, to replace a guest name the engine wrote at boot, and to start the client once an account
+appears. Each was guarded by a `sessionStorage` key, but the read sat inside a `try` and the
+`location.reload()` outside it, so a store that answers reads and throws on writes — Safari in
+private mode, or any page opened from a downloaded file — reloaded again on every page load: a tab
+that refreshes without end, which is what a school machine with storage turned off shows.
+
+All three now go through `safeReload(reason)`: it refuses while a device code is on screen, it writes
+the guard and **returns without reloading if that write throws**, and it counts every reload in a
+ten-minute window (`wispcraft_reload_log`, at most six) so even a recorded reason cannot add up to a
+storm. A refused reload says why on the console, and in the panel's status line when that is empty.
+`test/seed-and-blob.test.mjs` runs the head script against a read-only session store (no reload), a
+spent budget (no reload) and a log older than the window (one reload).
+
 ### The Player Skin picker (`play.html` head script)
 
 The picker lists the client's local presets (Developer Steve, Mooshroom, Tennis Alex, ...) plus the

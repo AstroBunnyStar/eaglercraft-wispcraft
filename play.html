@@ -7,6 +7,55 @@
 (function () {
   var KEY = "wispcraft_accounts", SEEN = "eaglercraft_autologin_reloaded";
 
+  /* A reload is the one thing this page does that the player cannot undo, and the guards meant to keep
+     it to one per session lived in storage that some devices refuse to write: Safari in private mode,
+     and any page opened from a downloaded file, let the read through and throw on the write, and the
+     old code fell straight through to location.reload() - a tab that refreshed itself without end,
+     which is what a school machine with storage turned off shows. A reload now needs a guard it could
+     actually record: if the write throws, the page does not reload at all. Every reload it does
+     perform is counted in a ten-minute window, so even a recorded reason cannot add up to a storm. */
+  var RELOAD_LOG = "wispcraft_reload_log", RELOAD_MAX = 6, RELOAD_WINDOW = 10 * 60 * 1000;
+  function sayQuietly(text) {
+    try { if (window.console && console.warn) console.warn("[wispcraft] " + text); } catch (e) {}
+    /* the panel's own status line, when it is on screen and empty, so the stop is not silent */
+    try {
+      var box = document.getElementById("save_status");
+      if (box && !box.textContent) box.textContent = text;
+    } catch (e) {}
+  }
+  function reloadLog() {
+    try {
+      var log = JSON.parse(localStorage.getItem(RELOAD_LOG) || "[]");
+      return Array.isArray(log) ? log.filter(function (t) { return typeof t === "number"; }) : [];
+    } catch (e) { return []; }
+  }
+  /* true only when this reload can be remembered - so it cannot repeat - and fits the budget */
+  function reloadAllowed(reason) {
+    try {
+      if (sessionStorage.getItem(reason)) return false;
+      sessionStorage.setItem(reason, "1");
+    } catch (e) {
+      sayQuietly("this browser will not remember a reload, so the page is not reloading itself");
+      return false;
+    }
+    var log = reloadLog(), now = Date.now();
+    log = log.filter(function (t) { return now - t < RELOAD_WINDOW; });
+    if (log.length >= RELOAD_MAX) {
+      sayQuietly("the page already reloaded " + log.length +
+        " times in ten minutes, so it stopped - reload this tab yourself to continue");
+      return false;
+    }
+    log.push(now);
+    try { localStorage.setItem(RELOAD_LOG, JSON.stringify(log)); } catch (e) {}
+    return true;
+  }
+  function safeReload(reason) {
+    if (signInPending()) return false;
+    if (!reloadAllowed(reason)) return false;
+    location.reload();
+    return true;
+  }
+
   /* The bundle holds the signed-in profile in memory (window.wispcraft.authstore) and only
      fills it when the account dropdown fires change, which nothing does on boot - so the
      client would start as a Guest. Seed it from the stored token before the client starts.
@@ -198,11 +247,7 @@
       } catch (e) { return; }
       /* the client read the profile at boot, before the texture could arrive, so the skin shows
          from the next start - reload once per session, while the game is still loading */
-      try {
-        if (sessionStorage.getItem(SKIN_RELOAD)) return;
-        sessionStorage.setItem(SKIN_RELOAD, "1");
-        if (!signInPending()) location.reload();
-      } catch (e) {}
+      try { safeReload(SKIN_RELOAD); } catch (e) {}
     });
   }
 
@@ -263,9 +308,7 @@
       try { stored = atob(localStorage.getItem("_eaglercraftX.username") || ""); } catch (e) { stored = ""; }
       if (!stored || /^Guest_/.test(stored)) {
         try { localStorage.setItem("_eaglercraftX.username", btoa(acc.username)); } catch (e) {}
-        var done = false;
-        try { done = sessionStorage.getItem(GUARD) === "1"; sessionStorage.setItem(GUARD, "1"); } catch (e) { done = true; }
-        if (!done) location.reload();
+        safeReload(GUARD);
       }
     }, 6000);
   }
@@ -1115,9 +1158,7 @@
     return !!(btn && btn.disabled) || !!(code && code.value);
   }
   function reloadOnce() {
-    if (signInPending()) return;
-    try { if (sessionStorage.getItem(SEEN)) return; sessionStorage.setItem(SEEN, "1"); } catch (e) {}
-    location.reload();
+    safeReload(SEEN);
   }
   /* the game loader sits at z-index 2147483646, so the panel has to go above it */
   function raise() {
