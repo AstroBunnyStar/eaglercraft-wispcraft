@@ -129,12 +129,13 @@ function run(entries, {
 } = {}) {
   const stats = { fetches: 0, reloads: 0 };
   const localStorage = new Storage(entries);
+  const sessionStorage = sessionBroken ? new ReadOnly(session) : new Storage(session);
   const context = {
     Storage,
     btoa,
     atob,
     localStorage,
-    sessionStorage: sessionBroken ? new ReadOnly(session) : new Storage(session),
+    sessionStorage,
     window: { wispcraft: { authstore: { user: { name: ACCOUNT, skins: [{ state: "ACTIVE", url: TEXTURE, variant: "SLIM" }] } } } },
     document: {
       readyState: "complete",
@@ -159,7 +160,7 @@ function run(entries, {
   };
   vm.createContext(context);
   vm.runInContext(headScript(), context, { filename: "play.html head" });
-  return { stats, localStorage, blob: () => localStorage.getItem("_eaglercraftX.p") };
+  return { stats, localStorage, sessionStorage, blob: () => localStorage.getItem("_eaglercraftX.p") };
 }
 
 const accountEntries = () => [
@@ -315,7 +316,7 @@ test("the seeded reload happens at most once per session", async () => {
 
 test("a browser that will not remember a reload is not reloaded", async () => {
   /* the guard read answers but the guard write throws, which is how a private window and a page
-     opened from disk behave: the old code fell through to location.reload() and looped the tab */
+     opened from disk behave: a reload that cannot be recorded cannot be bounded, so none happens */
   const client = run(accountEntries(), { sessionBroken: true });
   await settle();
 
@@ -331,6 +332,8 @@ test("the page stops reloading itself once the burst budget is spent", async () 
 
   assert.equal(client.stats.reloads, 0, "six reloads inside ten minutes use the budget up");
   assert.equal(skinOf(client.blob()).len, SKIN_BYTES, "the work before the reload still happens");
+  assert.equal(client.sessionStorage.getItem("wispcraft_skin_reloaded"), null,
+    "a refused attempt does not spend the guard for the session");
 });
 
 test("a reload log older than the window does not count", async () => {
