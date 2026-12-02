@@ -55,9 +55,89 @@
   function safeReload(reason) {
     if (signInPending()) return false;
     if (!reloadAllowed(reason)) return false;
+    /* recorded before the tab goes, so the boot that follows can name it - see the boot line below */
+    try { var st = bootStore(); if (st) st.setItem(REASON_KEY, reason); } catch (e) {}
     location.reload();
     return true;
   }
+
+  /* A report of "it just keeps refreshing" turns on one question: did this page reload itself, or did
+     something outside it reload the tab? The page records a reason before every reload it performs, so
+     a boot that follows one can name it, and a boot with a higher count and no reason was not this code.
+     The tally lives in localStorage so a browser that closes and reopens the tab keeps it, with
+     sessionStorage as the fallback, and the line itself says when neither store will hold it. */
+  var BOOT_KEY = "wispcraft_boot_log", REASON_KEY = "wispcraft_reload_reason";
+  function bootStore() {
+    try {
+      localStorage.setItem("wispcraft_probe", "1");
+      localStorage.removeItem("wispcraft_probe");
+      return localStorage;
+    } catch (e) {}
+    try {
+      sessionStorage.setItem("wispcraft_probe", "1");
+      sessionStorage.removeItem("wispcraft_probe");
+      return sessionStorage;
+    } catch (e) {}
+    return null;
+  }
+  function reloadLabel(reason) {
+    if (!reason) return "none";
+    if (reason === "wispcraft_skin_reloaded") return "skin";
+    if (reason === "wispcraft_namefixed") return "name";
+    if (reason === "eaglercraft_autologin_reloaded") return "sign-in";
+    return reason;
+  }
+  function agoText(ms) {
+    var s = Math.round(ms / 1000);
+    if (s < 120) return s + "s";
+    var m = Math.round(s / 60);
+    return m < 120 ? m + "m" : Math.round(m / 60) + "h";
+  }
+  function bootCount() {
+    var store = bootStore(), rec = null, prev = 0, lastAt = 0, reason = "", now = Date.now();
+    try { rec = JSON.parse((store && store.getItem(BOOT_KEY)) || "null"); } catch (e) {}
+    if (rec && typeof rec.n === "number" && rec.n > 0) {
+      prev = rec.n;
+      lastAt = typeof rec.at === "number" ? rec.at : 0;
+    }
+    try { reason = (store && store.getItem(REASON_KEY)) || ""; } catch (e) {}
+    try { if (store) store.removeItem(REASON_KEY); } catch (e) {}
+    var kept = false;
+    try { store.setItem(BOOT_KEY, JSON.stringify({ n: prev + 1, at: now })); kept = true; } catch (e) {}
+    return {
+      n: prev + 1,
+      gap: lastAt && lastAt <= now ? now - lastAt : null,
+      reason: reloadLabel(reason),
+      kept: kept && !!store,
+    };
+  }
+  function bootLine(b) {
+    var bits = ["wispcraft boot " + b.n];
+    if (b.gap !== null) bits.push("previous boot " + agoText(b.gap) + " ago");
+    bits.push("last self-reload: " + b.reason);
+    if (!b.kept) bits.push("this browser keeps no count");
+    return bits.join(" \u00b7 ");
+  }
+  function showBoot(line) {
+    try { window.__wispcraftBoot = line; } catch (e) {}
+    try { if (window.console && console.info) console.info("[wispcraft] " + line); } catch (e) {}
+    function put() {
+      /* the client's loader sits at z-index 2147483646; pointer-events keeps the line out of its way */
+      try {
+        if (!document.body || document.getElementById("wispcraft_boot")) return;
+        var d = document.createElement("div");
+        d.id = "wispcraft_boot";
+        d.textContent = line;
+        d.style.cssText = "position:fixed;left:6px;bottom:6px;z-index:2147483647;" +
+          "font:11px/1.4 monospace;color:rgba(255,255,255,.72);background:rgba(0,0,0,.45);" +
+          "padding:2px 6px;border-radius:4px;pointer-events:none;user-select:none";
+        document.body.appendChild(d);
+      } catch (e) {}
+    }
+    if (document.body) put();
+    else try { document.addEventListener("DOMContentLoaded", put); } catch (e) {}
+  }
+  showBoot(bootLine(bootCount()));
 
   /* The bundle holds the signed-in profile in memory (window.wispcraft.authstore) and only
      fills it when the account dropdown fires change, which nothing does on boot - so the
