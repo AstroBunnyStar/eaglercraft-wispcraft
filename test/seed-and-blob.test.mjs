@@ -106,6 +106,13 @@ class Storage {
   removeItem(k) { this.m.delete(k); }
 }
 
+/* A store that answers a read and throws on the write: Safari in private mode and a page opened
+   from a downloaded file behave this way, and a guard that cannot be recorded cannot bound a
+   reload - so the page must not reload at all. */
+class ReadOnly extends Storage {
+  setItem() { throw new Error('SecurityError: "sessionStorage" is not writable'); }
+}
+
 const solidSkin = () => new Uint8ClampedArray(64 * 64 * 4).fill(0x7f);
 
 /**
@@ -117,6 +124,7 @@ function run(entries, {
   pixels = solidSkin(),
   bitmap,
   session = [],
+  sessionBroken = false,
   response = { ok: true, status: 200, blob: () => null },
 } = {}) {
   const stats = { fetches: 0, reloads: 0 };
@@ -126,7 +134,7 @@ function run(entries, {
     btoa,
     atob,
     localStorage,
-    sessionStorage: new Storage(session),
+    sessionStorage: sessionBroken ? new ReadOnly(session) : new Storage(session),
     window: { wispcraft: { authstore: { user: { name: ACCOUNT, skins: [{ state: "ACTIVE", url: TEXTURE, variant: "SLIM" }] } } } },
     document: {
       readyState: "complete",
@@ -303,6 +311,34 @@ test("the seeded reload happens at most once per session", async () => {
 
   assert.equal(skinOf(client.blob()).len, SKIN_BYTES, "the skin is still written");
   assert.equal(client.stats.reloads, 0, "no second reload in the same session");
+});
+
+test("a browser that will not remember a reload is not reloaded", async () => {
+  /* the guard read answers but the guard write throws, which is how a private window and a page
+     opened from disk behave: the old code fell through to location.reload() and looped the tab */
+  const client = run(accountEntries(), { sessionBroken: true });
+  await settle();
+
+  assert.equal(client.stats.reloads, 0, "no reload that could not be remembered");
+  assert.equal(skinOf(client.blob()).len, SKIN_BYTES, "the skin is still seeded");
+});
+
+test("the page stops reloading itself once the burst budget is spent", async () => {
+  const now = Date.now();
+  const recent = JSON.stringify([0, 1, 2, 3, 4, 5].map((i) => now - 1000 - i * 100));
+  const client = run(accountEntries().concat([["wispcraft_reload_log", recent]]));
+  await settle();
+
+  assert.equal(client.stats.reloads, 0, "six reloads inside ten minutes use the budget up");
+  assert.equal(skinOf(client.blob()).len, SKIN_BYTES, "the work before the reload still happens");
+});
+
+test("a reload log older than the window does not count", async () => {
+  const old = JSON.stringify([Date.now() - 11 * 60 * 1000, Date.now() - 30 * 60 * 1000]);
+  const client = run(accountEntries().concat([["wispcraft_reload_log", old]]));
+  await settle();
+
+  assert.equal(client.stats.reloads, 1, "a new session may still reload once");
 });
 
 test("seeding never rewrites or drops the stored accounts", async () => {
