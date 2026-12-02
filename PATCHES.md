@@ -779,7 +779,13 @@ Patch 22:
   never finishes must not turn a failed repair into a hung sign-in; when it does not complete, the
   repair says so in the panel ("the session could not be moved back to your relay"), logs one
   warning and records `__relayRestore = {ok:false, home, why}` instead of swallowing the failure in
-  a `catch` that returns nothing;
+  a `catch` that returns nothing. That sentence had to be built by `describeError` too, because the
+  panels describe the error the request threw, not what repair returns — without it the failure was
+  visible only in the console and on `__relayRestore`. And the 8 s wait is re-armed through a
+  `MessageChannel` rather than one `setTimeout`: an occluded tab clamps timers and throttles chained
+  ones to about once a minute, which would turn the deadline into a second hang, so each hop is a
+  message task that resets the throttle while the clock is re-read, with the plain timer kept only as
+  the fallback where no `MessageChannel` exists;
 - `switchRelay` no longer strands the session on a relay it could not build: it used to put the new
   URL in `A.wispUrl` *before* the rebuild, so a relay that cannot be reached at all (or a wasm client
   whose provider closure was dropped) left the client dialling a relay it never built - and the next

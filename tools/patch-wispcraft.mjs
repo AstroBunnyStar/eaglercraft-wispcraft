@@ -1234,7 +1234,7 @@ const REPAIR_NEW =
      sign-in: the switch back is raced against a deadline, and a restore that fails is said out loud
      (`remembered on __relayRestore`), never swallowed */
   "if(home&&A.wispUrl!==home){var __ok=!1,__rw=\"\";" +
-  "try{var __rr=await Promise.race([A.switchRelay(home,true),new Promise(function(r){setTimeout(function(){r(null)},8000)})]);" +
+  "try{var __rr=await Promise.race([A.switchRelay(home,true),__relayDeadline(8000)]);" +
   "__ok=!!(__rr&&__rr.ok),__ok||(__rw=String((__rr&&__rr.why)||\"the switch did not finish\"))}catch(__re){__rw=String((__re&&__re.message)||__re)}" +
   "A.__relayRestore={ok:__ok,home:home,why:__rw};" +
   "if(!__ok){why=why+\" - the session could not be moved back to your relay (\"+__rw+\"); reload to go back to it\";" +
@@ -1251,6 +1251,31 @@ const RELAY_ROTATE_FN =
   "if(!next||next===cur)return null;" +
   "try{var res=await Promise.race([A.switchRelay(next,true),new Promise(function(r){setTimeout(function(){r({ok:false})},8000)})]);if(res&&res.ok)return next}catch(e){}" +
   "return null};";
+/* An occluded tab clamps timers and throttles chained ones to about once a minute, so a deadline that
+   rides on one `setTimeout` can land far past its 8 s - the restore would then hang the very sign-in it
+   is meant to unstick. The wait is therefore re-armed through a MessageChannel: each hop is a message
+   task, which is not subject to the timer clamp and resets the throttle, and the clock is read on every
+   hop so the deadline still lands near 8 s rather than wherever a clamped timer happened to wake. The
+   short nap between hops only keeps the loop from spinning; where there is no MessageChannel the plain
+   timer is the fallback. */
+const RELAY_DEADLINE_FN =
+  'function __relayDeadline(ms){var end=Date.now()+ms;' +
+  'if(typeof MessageChannel!=="function")return new Promise(function(r){setTimeout(r,ms)});' +
+  'return new Promise(function(res){var ch=new MessageChannel();' +
+  'ch.port1.onmessage=function(){if(Date.now()>=end){try{ch.port1.close()}catch(_){}res();return}' +
+  'setTimeout(function(){ch.port2.postMessage(0)},50)};' +
+  'ch.port2.postMessage(0)})}';
+/* The panels build their sentence from the error the request threw, not from anything repair returns,
+   so a failed restore recorded only on `__relayRestore` was visible to the console and to a test but
+   never to the player. `describeError` now adds it: the session is still somewhere else, and only a
+   reload puts it back on the relay the player chose. */
+const DESCRIBE_NEW =
+  'A.describeError=function(e){var m=String((e&&(e.message||e.why))||e),out=m;' +
+  'if(A.__relayFault(e)){var why=/tls handshake eof|UnexpectedEof/i.test(m)?"TLS handshake":/timeout/i.test(m)?"timeout":"dropped stream";' +
+  'out="the relay kept failing this request ("+why+") after retrying on another relay - please try again"}' +
+  'if(A.__relayRestore&&!A.__relayRestore.ok)out=out+" - the session could not be moved back to your relay, so reload to go back to it";' +
+  'return out};';
+
 /* `LA` used to rebuild the multiplexor once and send again; a relay that drops every handshake needs
    a second repair, and the second one may finish on a different relay entirely. */
 const LA_TAIL_OLD = "try{await A.repairRelay()}catch(_){}return await __f()}}";
@@ -1298,6 +1323,27 @@ if (rotAt < 0 || repAt < 0 || repEnd < 0) {
     changed++;
     lines.push("[fix]  a rotated relay carries this session only, and a failed move is undone");
   }
+}
+
+/* the restore deadline helper and the panel sentence that reports a restore which failed */
+const descAt = js.indexOf("A.describeError=function(");
+const descTag = '- please try again"};';
+const descOldEnd = descAt < 0 ? -1 : js.indexOf(descTag, descAt);
+const descCanonical = descAt >= 0 && js.startsWith(DESCRIBE_NEW, descAt);
+if (descAt < 0 || (!descCanonical && descOldEnd < 0)) {
+  lines.push("[skip] the panel sentence: describeError was not in the expected shape");
+} else if (descCanonical && js.indexOf(RELAY_DEADLINE_FN) >= 0) {
+  lines.push("[ok]   a failed restore is said in the panel, and its 8 s deadline is not a clamped timer");
+} else if (descCanonical) {
+  /* the sentence is already the canonical one - only the deadline helper is missing */
+  js = js.slice(0, descAt) + RELAY_DEADLINE_FN + js.slice(descAt);
+  changed++;
+  lines.push("[fix]  a failed restore is said in the panel, and its 8 s deadline is not a clamped timer");
+} else {
+  const end = descOldEnd + descTag.length;
+  js = js.slice(0, descAt) + RELAY_DEADLINE_FN + DESCRIBE_NEW + js.slice(end);
+  changed++;
+  lines.push("[fix]  a failed restore is said in the panel, and its 8 s deadline is not a clamped timer");
 }
 
 /* `switchRelay` persisted every relay it moved to, so any rotation became the player's saved relay.

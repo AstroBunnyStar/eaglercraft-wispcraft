@@ -36,6 +36,26 @@ const laEnd = js.indexOf("async function __authRetry(", laAt);
 if (laAt < 0 || laEnd < 0) throw new Error("could not extract the relay fetch");
 const relayFetch = js.slice(laAt, laEnd);
 
+/* the deadline helper decides when a restore has taken too long: a fake clock and a fake channel let
+   it do that inside a test instead of after eight real seconds */
+const clock = { now: 0 };
+class FakeDate extends Date {
+  static now() {
+    return clock.now;
+  }
+}
+class FakeChannel {
+  constructor() {
+    this.port1 = { onmessage: null, close: () => {} };
+    this.port2 = {
+      postMessage: () => {
+        clock.now += 500;
+        queueMicrotask(() => this.port1.onmessage && this.port1.onmessage());
+      },
+    };
+  }
+}
+
 /* the helpers run against a page that has the launcher's relay list */
 function helperHarness(plan, relays, opts = {}) {
   const state = { switches: [], sessionOnly: [], repairs: 0, url: "wss://relay-a/wisp/", stored: undefined };
@@ -44,6 +64,8 @@ function helperHarness(plan, relays, opts = {}) {
     /* repair's backoff must not wait: run it on the microtask queue */
     setTimeout: (fn) => { queueMicrotask(fn); return 0; },
     clearTimeout: () => {},
+    Date: FakeDate,
+    MessageChannel: FakeChannel,
     window: {
       WispRelays: relays || {
         LIST: ["wss://relay-a/wisp/", "wss://relay-b/wisp/", "wss://relay-c/wisp/"],
@@ -197,6 +219,33 @@ test("a restore that works is recorded as such and adds no noise", async () => {
   const out = await h.A.repairRelay(true);
   assert.equal(h.A.__relayRestore.ok, true, JSON.stringify(h.A.__relayRestore));
   assert.doesNotMatch(out, /could not be moved back/, out);
+});
+
+test("a restore that failed reaches the panel, not just the console", async () => {
+  const h = helperHarness({ replace: () => Promise.reject(new Error(TLS_EOF)) }, null, { hangRestore: true });
+  assert.doesNotMatch(h.A.describeError(new Error(TLS_EOF)), /reload/i, "nothing to report until a restore has failed");
+  await h.A.repairRelay(true);
+  const said = h.A.describeError(new Error(TLS_EOF));
+  assert.match(said, /session could not be moved back to your relay/i, said);
+  assert.match(said, /reload to go back to it/i, said);
+  assert.doesNotMatch(said, /hyper|UnexpectedEof|Io\(/i, said);
+  assert.match(
+    h.A.describeError(new Error("HTTP 403 from the relay")),
+    /reload to go back to it/i,
+    "a plain server error carries the note too, since the session is still elsewhere",
+  );
+  const ok = helperHarness({ replace: () => Promise.reject(new Error(TLS_EOF)) });
+  await ok.A.repairRelay(true);
+  assert.doesNotMatch(ok.A.describeError(new Error(TLS_EOF)), /reload/i, "a restore that worked adds nothing");
+});
+
+test("the restore deadline is re-armed through a MessageChannel, not one clamped timer", () => {
+  assert.match(js, /function __relayDeadline\(ms\)\{var end=Date\.now\(\)\+ms/, "the deadline helper reads a clock");
+  assert.match(js, /typeof MessageChannel!=="function"[^;]*setTimeout/, "with a timer fallback where there is none");
+  assert.match(js, /__relayDeadline\(8000\)/, "the restore is raced against it");
+  const at = js.indexOf("A.repairRelay=function(");
+  const body = js.slice(at, js.indexOf("return A.__repairPending};", at));
+  assert.doesNotMatch(body, /setTimeout\(function\(\)\{r\(null\)\},8000\)/, "the 8 s restore deadline no longer rides a timer");
 });
 
 test("the rotate helper neither adopts nor persists the relay it moves to", () => {
