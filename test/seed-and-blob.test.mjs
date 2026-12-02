@@ -125,11 +125,54 @@ function run(entries, {
   bitmap,
   session = [],
   sessionBroken = false,
+  localBroken = false,
+  cookies = "blocked",
+  cookie,
+  hash = "",
   response = { ok: true, status: 200, blob: () => null },
 } = {}) {
   const stats = { fetches: 0, reloads: 0 };
-  const localStorage = new Storage(entries);
+  const localStorage = localBroken ? new ReadOnly(entries) : new Storage(entries);
   const sessionStorage = sessionBroken ? new ReadOnly(session) : new Storage(session);
+  const jar = Object.assign({}, cookie || {});
+  const loc = {
+    protocol: "https:",
+    pathname: "/play.html",
+    search: "",
+    hash,
+    reload() { stats.reloads++; },
+  };
+  const doc = {
+    readyState: "complete",
+    addEventListener() {},
+    querySelector() { return null; },
+    getElementById() { return null; },
+    createElement() {
+      return {
+        getContext: () => ({
+          drawImage() {},
+          getImageData: () => ({ data: pixels }),
+        }),
+      };
+    },
+  };
+  /* a browser that refuses cookies answers every write with nothing - the probe in the page has to
+     notice that, so the setter keeps nothing unless this run asked for a working jar */
+  Object.defineProperty(doc, "cookie", {
+    configurable: true,
+    get() {
+      return cookies === true ? Object.keys(jar).map((k) => k + "=" + jar[k]).join("; ") : "";
+    },
+    set(v) {
+      if (cookies !== true) return;
+      const first = String(v).split(";")[0], eq = first.indexOf("=");
+      if (eq < 0) return;
+      const k = first.slice(0, eq), val = first.slice(eq + 1);
+      const age = /max-age=(\d+)/.exec(String(v));
+      if (!val || (age && age[1] === "0")) delete jar[k];
+      else jar[k] = val;
+    },
+  });
   const context = {
     Storage,
     btoa,
@@ -137,21 +180,14 @@ function run(entries, {
     localStorage,
     sessionStorage,
     window: { wispcraft: { authstore: { user: { name: ACCOUNT, skins: [{ state: "ACTIVE", url: TEXTURE, variant: "SLIM" }] } } } },
-    document: {
-      readyState: "complete",
-      addEventListener() {},
-      querySelector() { return null; },
-      getElementById() { return null; },
-      createElement() {
-        return {
-          getContext: () => ({
-            drawImage() {},
-            getImageData: () => ({ data: pixels }),
-          }),
-        };
+    document: doc,
+    history: {
+      replaceState(_state, _title, url) {
+        const at = String(url).indexOf("#");
+        loc.hash = at < 0 ? "" : String(url).slice(at);
       },
     },
-    location: { protocol: "https:", reload() { stats.reloads++; } },
+    location: loc,
     fetch: () => { stats.fetches++; return Promise.resolve(response); },
     createImageBitmap: () => Promise.resolve(bitmap || { width: 64, height: pixels.length / (64 * 4) }),
     setTimeout: () => 0,
@@ -166,6 +202,8 @@ function run(entries, {
     sessionStorage,
     blob: () => localStorage.getItem("_eaglercraftX.p"),
     line: () => context.window.__wispcraftBoot,
+    shown: () => context.window.__wispcraftBootShown,
+    hash: () => loc.hash,
   };
 }
 
@@ -350,12 +388,13 @@ test("a reload log older than the window does not count", async () => {
   assert.equal(client.stats.reloads, 1, "a new session may still reload once");
 });
 
-test("the first boot says so, with no reload of its own behind it", async () => {
+test("the first boot is counted but not drawn over the game", async () => {
   const client = run(accountEntries());
   await settle();
 
   assert.match(client.line(), /^wispcraft boot 1 /, "the first boot counts itself");
   assert.match(client.line(), /last self-reload: none/, "nothing has recorded a reload yet");
+  assert.equal(client.shown(), false, "an ordinary first visit shows no line");
   assert.equal(JSON.parse(client.localStorage.getItem("wispcraft_boot_log")).n, 1,
     "the count is written where the next boot reads it");
 });
@@ -363,14 +402,14 @@ test("the first boot says so, with no reload of its own behind it", async () => 
 test("a boot after the page's own reload names the reason and counts the boot", async () => {
   /* what a tab reloaded by this code leaves behind: a count and the reason it wrote before going */
   const client = run(accountEntries().concat([
-    ["wispcraft_boot_log", JSON.stringify({ n: 6, at: Date.now() - 3000 })],
-    ["wispcraft_reload_reason", "wispcraft_namefixed"],
+    ["wispcraft_boot_log", JSON.stringify({ n: 6, at: Date.now() - 3000, why: "wispcraft_namefixed" })],
   ]));
   await settle();
 
   assert.match(client.line(), /^wispcraft boot 7 /, "the boot counter carries over");
   assert.match(client.line(), /previous boot \d+s ago/, "the gap since the last boot is shown");
   assert.match(client.line(), /last self-reload: name/, "the recorded reason is named");
+  assert.equal(client.shown(), true, "a recorded reload is worth drawing");
   assert.equal(JSON.parse(client.localStorage.getItem("wispcraft_boot_log")).n, 7,
     "seven boots recorded");
 });
@@ -384,6 +423,38 @@ test("a boot the browser reloaded carries a count and no reason", async () => {
 
   assert.match(client.line(), /^wispcraft boot 13 /, "the count still climbs");
   assert.match(client.line(), /last self-reload: none/, "and nothing claims this code did it");
+  assert.equal(client.shown(), true, "a second boot is worth drawing");
+});
+
+test("both stores refusing writes still counts boots, in a cookie", async () => {
+  /* a private window or a locked-down profile: the two storage APIs throw on write, the jar works */
+  const client = run(accountEntries(), {
+    localBroken: true,
+    sessionBroken: true,
+    cookies: true,
+    cookie: { wispcraft_boot_log: encodeURIComponent(JSON.stringify({ n: 3, at: Date.now() - 2000 })) },
+  });
+  await settle();
+
+  assert.match(client.line(), /^wispcraft boot 4 /, "the cookie carries the count over");
+  assert.match(client.line(), /previous boot \d+s ago/, "the gap comes with it");
+  assert.doesNotMatch(client.line(), /keeps no count/, "the counter is really kept");
+  assert.equal(client.shown(), true, "a boot after the first is shown");
+});
+
+test("a page that refuses cookies and both stores falls back to the URL hash", async () => {
+  /* file:// is exactly this: no storage, no cookie, and a hash that survives the reload */
+  const client = run(accountEntries(), {
+    localBroken: true,
+    sessionBroken: true,
+    hash: "#wispcraft_boot=" + encodeURIComponent(JSON.stringify({ n: 8, at: Date.now() - 2000 })),
+  });
+  await settle();
+
+  assert.match(client.line(), /^wispcraft boot 9 /, "the hash carries the count over");
+  assert.match(client.hash(), /wispcraft_boot=/, "the new count is written back to the hash");
+  assert.match(decodeURIComponent(client.hash()), /"n":9/, "and it is this boot");
+  assert.doesNotMatch(client.line(), /keeps no count/, "the counter is really kept");
 });
 
 test("seeding never rewrites or drops the stored accounts", async () => {

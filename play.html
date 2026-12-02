@@ -55,8 +55,14 @@
   function safeReload(reason) {
     if (signInPending()) return false;
     if (!reloadAllowed(reason)) return false;
-    /* recorded before the tab goes, so the boot that follows can name it - see the boot line below */
-    try { var st = bootStore(); if (st) st.setItem(REASON_KEY, reason); } catch (e) {}
+    /* recorded in the same record before the tab goes, so the boot that follows can name it */
+    try {
+      var st = bootStore(), rec = null;
+      try { rec = JSON.parse(st.getItem(BOOT_KEY) || "null"); } catch (e) {}
+      if (!rec || typeof rec.n !== "number") rec = { n: 0, at: Date.now() };
+      rec.why = reason;
+      st.setItem(BOOT_KEY, JSON.stringify(rec));
+    } catch (e) {}
     location.reload();
     return true;
   }
@@ -64,9 +70,65 @@
   /* A report of "it just keeps refreshing" turns on one question: did this page reload itself, or did
      something outside it reload the tab? The page records a reason before every reload it performs, so
      a boot that follows one can name it, and a boot with a higher count and no reason was not this code.
-     The tally lives in localStorage so a browser that closes and reopens the tab keeps it, with
-     sessionStorage as the fallback, and the line itself says when neither store will hold it. */
-  var BOOT_KEY = "wispcraft_boot_log", REASON_KEY = "wispcraft_reload_reason";
+     One record carries both count and reason, so a store that holds a single value still works. It goes
+     to localStorage, then sessionStorage, then a cookie, then the URL hash: a page opened from a
+     downloaded file is file://, where the first three are refused and a hash survives the reload. A
+     store counts only if it hands the same text back, so a blocked cookie says so instead of counting
+     to one forever. The line is drawn only when it has something to say - see bootWorthShowing. */
+  var BOOT_KEY = "wispcraft_boot_log", HASH_PREFIX = "#wispcraft_boot=";
+  function cookieStore() {
+    function text() { try { return String(document.cookie || ""); } catch (e) { return ""; } }
+    try {
+      document.cookie = "wispcraft_probe=1; path=/; max-age=60";
+      if (text().indexOf("wispcraft_probe=1") < 0) return null;
+      document.cookie = "wispcraft_probe=; path=/; max-age=0";
+    } catch (e) { return null; }
+    function read(key) {
+      var parts = text().split(/;\s*/), head = key + "=";
+      for (var i = 0; i < parts.length; i++) {
+        if (parts[i].indexOf(head) === 0) {
+          try { return decodeURIComponent(parts[i].slice(head.length)); } catch (e) { return ""; }
+        }
+      }
+      return "";
+    }
+    return {
+      getItem: read,
+      setItem: function (key, value) {
+        try { document.cookie = key + "=" + encodeURIComponent(value) + "; path=/; max-age=604800"; }
+        catch (e) {}
+      },
+      removeItem: function (key) {
+        try { document.cookie = key + "=; path=/; max-age=0"; } catch (e) {}
+      },
+    };
+  }
+  function hashStore() {
+    try {
+      var here = String(location.hash || "");
+      if (here && here.indexOf(HASH_PREFIX) !== 0) return null;   /* somebody else owns the hash */
+    } catch (e) { return null; }
+    function put(value) {
+      var base = "";
+      try { base = location.pathname + (location.search || ""); } catch (e) {}
+      var next = base + (value === null ? "" : HASH_PREFIX + encodeURIComponent(value));
+      try { history.replaceState(null, "", next); }
+      catch (e) {
+        try { location.hash = value === null ? "" : HASH_PREFIX.slice(1) + encodeURIComponent(value); }
+        catch (e2) {}
+      }
+    }
+    return {
+      getItem: function () {
+        try {
+          var h = String(location.hash || "");
+          return h.indexOf(HASH_PREFIX) === 0 ? decodeURIComponent(h.slice(HASH_PREFIX.length)) : "";
+        } catch (e) { return ""; }
+      },
+      setItem: function (key, value) { put(String(value)); },
+      removeItem: function () { put(null); },
+    };
+  }
   function bootStore() {
     try {
       localStorage.setItem("wispcraft_probe", "1");
@@ -78,7 +140,7 @@
       sessionStorage.removeItem("wispcraft_probe");
       return sessionStorage;
     } catch (e) {}
-    return null;
+    return cookieStore() || hashStore();
   }
   function reloadLabel(reason) {
     if (!reason) return "none";
@@ -94,21 +156,23 @@
     return m < 120 ? m + "m" : Math.round(m / 60) + "h";
   }
   function bootCount() {
-    var store = bootStore(), rec = null, prev = 0, lastAt = 0, reason = "", now = Date.now();
+    var store = bootStore(), rec = null, prev = 0, lastAt = 0, why = "", now = Date.now();
     try { rec = JSON.parse((store && store.getItem(BOOT_KEY)) || "null"); } catch (e) {}
     if (rec && typeof rec.n === "number" && rec.n > 0) {
       prev = rec.n;
       lastAt = typeof rec.at === "number" ? rec.at : 0;
+      why = typeof rec.why === "string" ? rec.why : "";
     }
-    try { reason = (store && store.getItem(REASON_KEY)) || ""; } catch (e) {}
-    try { if (store) store.removeItem(REASON_KEY); } catch (e) {}
-    var kept = false;
-    try { store.setItem(BOOT_KEY, JSON.stringify({ n: prev + 1, at: now })); kept = true; } catch (e) {}
+    var text = JSON.stringify({ n: prev + 1, at: now }), kept = false;
+    try {
+      store.setItem(BOOT_KEY, text);
+      kept = (store.getItem(BOOT_KEY) || "") === text;
+    } catch (e) { kept = false; }
     return {
       n: prev + 1,
       gap: lastAt && lastAt <= now ? now - lastAt : null,
-      reason: reloadLabel(reason),
-      kept: kept && !!store,
+      reason: reloadLabel(why),
+      kept: kept,
     };
   }
   function bootLine(b) {
@@ -118,8 +182,13 @@
     if (!b.kept) bits.push("this browser keeps no count");
     return bits.join(" \u00b7 ");
   }
-  function showBoot(line) {
-    try { window.__wispcraftBoot = line; } catch (e) {}
+  /* a first boot with nothing recorded says nothing, so an ordinary visit looks as it always did */
+  function bootWorthShowing(b) { return b.n > 1 || b.reason !== "none" || !b.kept; }
+  function showBoot(b) {
+    var line = bootLine(b), show = bootWorthShowing(b);
+    /* the line is on window whether or not it is drawn, so a report can quote it */
+    try { window.__wispcraftBoot = line; window.__wispcraftBootShown = show; } catch (e) {}
+    if (!show) return;
     try { if (window.console && console.info) console.info("[wispcraft] " + line); } catch (e) {}
     function put() {
       /* the client's loader sits at z-index 2147483646; pointer-events keeps the line out of its way */
@@ -137,7 +206,7 @@
     if (document.body) put();
     else try { document.addEventListener("DOMContentLoaded", put); } catch (e) {}
   }
-  showBoot(bootLine(bootCount()));
+  showBoot(bootCount());
 
   /* The bundle holds the signed-in profile in memory (window.wispcraft.authstore) and only
      fills it when the account dropdown fires change, which nothing does on boot - so the
