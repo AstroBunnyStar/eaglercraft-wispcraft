@@ -470,6 +470,24 @@ status line when that is empty. `test/seed-and-blob.test.mjs` runs the head scri
 session store (no reload), a spent budget (no reload, and the guard is left unwritten) and a log
 older than the window (one reload).
 
+### The boot line that says whether the page reloaded itself (2026-12-02)
+
+"It just keeps refreshing" cannot be settled from memory: this page reloads itself for three recorded
+reasons, and a browser that discards and reopens a tab reloads it too. `play.html` keeps
+`wispcraft_boot_log` (`{n, at}`, in `localStorage` and in `sessionStorage` when that refuses the
+write) and counts every boot; `safeReload()` writes its reason to `wispcraft_reload_reason` before
+reloading, and the next boot consumes it. A line at the bottom left, the same text on
+`window.__wispcraftBoot` and one `console.info` read:
+
+```
+wispcraft boot 7 · previous boot 2s ago · last self-reload: skin
+```
+
+`last self-reload` is `skin`, `name`, `sign-in` or `none`. A count that climbs with `none` behind it
+is not this code reloading the page, and `this browser keeps no count` means neither store would hold
+the tally - on that device the counter can only ever read 1. `test/seed-and-blob.test.mjs` covers a
+first boot and a boot that follows a recorded reason.
+
 ### The Player Skin picker (`play.html` head script)
 
 The picker lists the client's local presets (Developer Steve, Mooshroom, Tennis Alex, ...) plus the

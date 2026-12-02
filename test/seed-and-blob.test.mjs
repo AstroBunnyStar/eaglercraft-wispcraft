@@ -160,7 +160,13 @@ function run(entries, {
   };
   vm.createContext(context);
   vm.runInContext(headScript(), context, { filename: "play.html head" });
-  return { stats, localStorage, sessionStorage, blob: () => localStorage.getItem("_eaglercraftX.p") };
+  return {
+    stats,
+    localStorage,
+    sessionStorage,
+    blob: () => localStorage.getItem("_eaglercraftX.p"),
+    line: () => context.window.__wispcraftBoot,
+  };
 }
 
 const accountEntries = () => [
@@ -342,6 +348,42 @@ test("a reload log older than the window does not count", async () => {
   await settle();
 
   assert.equal(client.stats.reloads, 1, "a new session may still reload once");
+});
+
+test("the first boot says so, with no reload of its own behind it", async () => {
+  const client = run(accountEntries());
+  await settle();
+
+  assert.match(client.line(), /^wispcraft boot 1 /, "the first boot counts itself");
+  assert.match(client.line(), /last self-reload: none/, "nothing has recorded a reload yet");
+  assert.equal(JSON.parse(client.localStorage.getItem("wispcraft_boot_log")).n, 1,
+    "the count is written where the next boot reads it");
+});
+
+test("a boot after the page's own reload names the reason and counts the boot", async () => {
+  /* what a tab reloaded by this code leaves behind: a count and the reason it wrote before going */
+  const client = run(accountEntries().concat([
+    ["wispcraft_boot_log", JSON.stringify({ n: 6, at: Date.now() - 3000 })],
+    ["wispcraft_reload_reason", "wispcraft_namefixed"],
+  ]));
+  await settle();
+
+  assert.match(client.line(), /^wispcraft boot 7 /, "the boot counter carries over");
+  assert.match(client.line(), /previous boot \d+s ago/, "the gap since the last boot is shown");
+  assert.match(client.line(), /last self-reload: name/, "the recorded reason is named");
+  assert.equal(JSON.parse(client.localStorage.getItem("wispcraft_boot_log")).n, 7,
+    "seven boots recorded");
+});
+
+test("a boot the browser reloaded carries a count and no reason", async () => {
+  /* no reason key: this is what a tab the browser threw away and reopened looks like */
+  const client = run(accountEntries().concat([
+    ["wispcraft_boot_log", JSON.stringify({ n: 12, at: Date.now() - 4000 })],
+  ]));
+  await settle();
+
+  assert.match(client.line(), /^wispcraft boot 13 /, "the count still climbs");
+  assert.match(client.line(), /last self-reload: none/, "and nothing claims this code did it");
 });
 
 test("seeding never rewrites or drops the stored accounts", async () => {
