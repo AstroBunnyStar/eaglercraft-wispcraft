@@ -182,8 +182,12 @@
     if (!b.kept) bits.push("this browser keeps no count");
     return bits.join(" \u00b7 ");
   }
-  /* a first boot with nothing recorded says nothing, so an ordinary visit looks as it always did */
-  function bootWorthShowing(b) { return b.n > 1 || b.reason !== "none" || !b.kept; }
+  /* Worth a line: this page reloaded itself, no store would keep the count, or the previous boot was
+     moments ago - a reload storm rather than a player who came back and loaded the page again. */
+  var RECENT_BOOT = 120000;
+  function bootWorthShowing(b) {
+    return b.reason !== "none" || !b.kept || (b.gap !== null && b.gap < RECENT_BOOT);
+  }
   function showBoot(b) {
     var line = bootLine(b), show = bootWorthShowing(b);
     /* the line is on window whether or not it is drawn, so a report can quote it */
@@ -207,6 +211,78 @@
     else try { document.addEventListener("DOMContentLoaded", put); } catch (e) {}
   }
   showBoot(bootCount());
+
+  /* Full bright. The client is a compiled WebAssembly payload, so this page cannot edit its renderer;
+     what it can do is hand the client a canvas whose WebGL context rewrites exactly one texture.
+     Minecraft builds a 16x16 RGBA lightmap in texture unit 1 whenever the light changes, and the world
+     shader multiplies every block by it - filling that upload with white is what a gamma/lightmap mod
+     does. It is drawing only: nothing is sent to the server and nothing is written into the world, so
+     it works on any server and no server can reset it. Off with localStorage wispcraft_fullbright =
+     "0", play.html?fullbright=0, or window.__wispcraftFullBright.off() live. */
+  var FULLBRIGHT_KEY = "wispcraft_fullbright";
+  var fullBrightState = { installed: false, patched: 0, hits: 0, disabled: false };
+  try {
+    window.__wispcraftFullBright = fullBrightState;
+    fullBrightState.off = function () { fullBrightState.disabled = true; };
+    fullBrightState.on = function () { fullBrightState.disabled = false; };
+  } catch (e) {}
+  function fullBrightWanted() {
+    try { if (/[?&]fullbright=0(&|#|$)/.test(String(location.search || ""))) return false; } catch (e) {}
+    try { return localStorage.getItem(FULLBRIGHT_KEY) !== "0"; } catch (e) { return true; }
+  }
+  function fullBright(gl) {
+    if (!gl || fullBrightState.disabled || !fullBrightWanted()) return gl;
+    var unit = 0, bound = null, light = null;
+    var white = new Uint8Array(16 * 16 * 4);
+    for (var i = 0; i < white.length; i++) white[i] = 255;
+    var active = gl.activeTexture, bind = gl.bindTexture, image = gl.texImage2D, sub = gl.texSubImage2D;
+    function upload(orig, atW, atH, atF, atT, atP) {
+      return function () {
+        var a = arguments;
+        if (!fullBrightState.disabled && unit === gl.TEXTURE1 &&
+            a[atW] === 16 && a[atH] === 16 && a[atF] === gl.RGBA && a[atT] === gl.UNSIGNED_BYTE &&
+            a[atP] && a[atP].length === 1024) {
+          /* the first texture to take a 16x16 upload on the lightmap unit is the lightmap: every later
+             upload of that same texture is a light change, and no other texture is ever touched */
+          if (light === null) light = bound;
+          if (bound === light) {
+            var copy = Array.prototype.slice.call(a);
+            copy[atP] = white;
+            fullBrightState.hits++;
+            return orig.apply(gl, copy);
+          }
+        }
+        return orig.apply(gl, a);
+      };
+    }
+    try {
+      gl.activeTexture = function (u) { unit = u; return active.apply(gl, arguments); };
+      gl.bindTexture = function (target, tex) { bound = tex; return bind.apply(gl, arguments); };
+      gl.texImage2D = upload(image, 3, 4, 6, 7, 8);
+      gl.texSubImage2D = upload(sub, 4, 5, 6, 7, 8);
+      fullBrightState.installed = gl.texSubImage2D !== sub && gl.activeTexture !== active;
+      fullBrightState.patched++;
+    } catch (e) { fullBrightState.installed = false; }
+    return gl;
+  }
+  (function () {
+    try { window.__wispcraftFullBrightHook = fullBright; } catch (e) {}
+    var proto = null;
+    try { proto = window.HTMLCanvasElement && window.HTMLCanvasElement.prototype; } catch (e) {}
+    if (!proto || typeof proto.getContext !== "function") return;
+    var real = proto.getContext, seen = typeof WeakMap === "function" ? new WeakMap() : null;
+    proto.getContext = function (type) {
+      var ctx = real.apply(this, arguments);
+      if (!ctx) return ctx;
+      var t = String(type || "").toLowerCase();
+      if (t !== "webgl" && t !== "experimental-webgl" && t !== "webgl2") return ctx;
+      if (seen && seen.has(ctx)) return seen.get(ctx);
+      var hooked = ctx;
+      try { hooked = fullBright(ctx); } catch (e) { hooked = ctx; }
+      if (seen) seen.set(ctx, hooked);
+      return hooked;
+    };
+  })();
 
   /* The bundle holds the signed-in profile in memory (window.wispcraft.authstore) and only
      fills it when the account dropdown fires change, which nothing does on boot - so the

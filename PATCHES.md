@@ -489,10 +489,30 @@ wispcraft boot 7 · previous boot 2s ago · last self-reload: skin
 
 `last self-reload` is `skin`, `name`, `sign-in` or `none`. A count that climbs with `none` behind it
 is not this code reloading the page, and `this browser keeps no count` means no store held the tally.
-The line stays off the screen on a first boot with nothing recorded, so an ordinary visit is
-unchanged; it appears from the second boot, with a recorded reason, or when the store would not keep
-it. `test/seed-and-blob.test.mjs` covers a first boot (counted, not drawn), a boot that follows a
-recorded reason, and both fallbacks.
+The line stays off the screen unless it has something to say: a recorded self-reload, a store that
+could not keep the count, or a previous boot under two minutes ago (a reload storm - a player who
+comes back later loads the page once and sees nothing). `test/seed-and-blob.test.mjs` covers a first
+boot (counted, not drawn), a recorded reason, a recent reboot, a returning player ten minutes later,
+both store fallbacks, and the `file://` case where `history.replaceState` throws and only the
+`location.hash` writer is left.
+
+### Full bright that works on servers (`play.html` head script)
+
+The client is a compiled WebAssembly payload, so nothing in the page can edit its renderer. What the
+page does instead is wrap `HTMLCanvasElement.prototype.getContext`: a `webgl`/`webgl2` context comes
+back with `activeTexture`, `bindTexture`, `texImage2D` and `texSubImage2D` intercepted. Minecraft
+builds a 16x16 RGBA lightmap in texture unit 1 whenever the light level changes, and multiplies every
+world fragment by it; the wrapper replaces that upload's pixels with white, which is the result a
+gamma/lightmap mod gives. Only the first texture to take a 16x16 upload on unit 1 is treated as the
+lightmap, so the block atlas and every other texture are left alone.
+
+It is drawing only: nothing is sent to the server and nothing is written into the world, so it works
+on any server and no server can reset it. `window.__wispcraftFullBright` reports
+`{installed, hits, patched}`, `off()` and `on()` switch it live, and it is off from boot with
+`localStorage wispcraft_fullbright = "0"` or `play.html?fullbright=0`. A browser that refuses the
+method assignment reports `installed: false` and the game runs unchanged.
+`test/seed-and-blob.test.mjs` covers the rewrite, the textures it must not touch, the live switch and
+the boot switch.
 
 ### The Player Skin picker (`play.html` head script)
 

@@ -129,9 +129,10 @@ function run(entries, {
   cookies = "blocked",
   cookie,
   hash = "",
+  file = false,
   response = { ok: true, status: 200, blob: () => null },
 } = {}) {
-  const stats = { fetches: 0, reloads: 0 };
+  const stats = { fetches: 0, reloads: 0, replaceState: 0, replaceStateThrew: 0 };
   const localStorage = localBroken ? new ReadOnly(entries) : new Storage(entries);
   const sessionStorage = sessionBroken ? new ReadOnly(session) : new Storage(session);
   const jar = Object.assign({}, cookie || {});
@@ -139,9 +140,16 @@ function run(entries, {
     protocol: "https:",
     pathname: "/play.html",
     search: "",
-    hash,
     reload() { stats.reloads++; },
   };
+  let addrHash = hash;
+  /* a browser normalises what is put in location.hash to "#..."; the page's last-resort writer
+     sets it bare, exactly as it does on a downloaded file:// page */
+  Object.defineProperty(loc, "hash", {
+    enumerable: true,
+    get() { return addrHash; },
+    set(v) { addrHash = String(v || "") === "" ? "" : "#" + String(v).replace(/^#/, ""); },
+  });
   const doc = {
     readyState: "complete",
     addEventListener() {},
@@ -183,6 +191,13 @@ function run(entries, {
     document: doc,
     history: {
       replaceState(_state, _title, url) {
+        stats.replaceState++;
+        if (file) {
+          /* a file:// document has an opaque origin and may not replace its URL - only the hash writer
+             in the page is left, and that is what the hash fallback has to be tested through */
+          stats.replaceStateThrew++;
+          throw new Error("SecurityError: a file:// document may not replace its URL");
+        }
         const at = String(url).indexOf("#");
         loc.hash = at < 0 ? "" : String(url).slice(at);
       },
@@ -204,6 +219,8 @@ function run(entries, {
     line: () => context.window.__wispcraftBoot,
     shown: () => context.window.__wispcraftBootShown,
     hash: () => loc.hash,
+    win: () => context.window,
+    fullBright: () => context.window.__wispcraftFullBright,
   };
 }
 
@@ -263,7 +280,8 @@ test("fresh profile gets the account skin seeded once", async () => {
   assert.equal(i32(raw, raw.indexOf("customSkin") + 10), 0, "customSkin flagged");
   assert.equal(raw.substr(raw.indexOf("username") + 10, ACCOUNT.length), ACCOUNT, "username preserved");
 
-  assert.deepEqual(client.stats, { fetches: 1, reloads: 1 }, "one fetch and one reload");
+  assert.equal(client.stats.fetches, 1, "one fetch");
+  assert.equal(client.stats.reloads, 1, "one reload");
 });
 
 test("a profile that already carries a skin is left untouched", async () => {
@@ -274,7 +292,8 @@ test("a profile that already carries a skin is left untouched", async () => {
   const later = run(accountEntries().concat([["_eaglercraftX.p", blob]]));
   await settle();
 
-  assert.deepEqual(later.stats, { fetches: 0, reloads: 0 }, "no network and no reload loop");
+  assert.equal(later.stats.fetches, 0, "no network");
+  assert.equal(later.stats.reloads, 0, "no reload loop");
   assert.equal(later.blob(), blob, "blob untouched");
 });
 
@@ -423,7 +442,82 @@ test("a boot the browser reloaded carries a count and no reason", async () => {
 
   assert.match(client.line(), /^wispcraft boot 13 /, "the count still climbs");
   assert.match(client.line(), /last self-reload: none/, "and nothing claims this code did it");
-  assert.equal(client.shown(), true, "a second boot is worth drawing");
+  assert.equal(client.shown(), true, "a reboot seconds ago is worth drawing");
+});
+
+test("a player who comes back later is not shown anything", async () => {
+  /* ten minutes on is a returning player loading the page once, not the page reloading itself */
+  const later = run(accountEntries().concat([
+    ["wispcraft_boot_log", JSON.stringify({ n: 40, at: Date.now() - 600000 })],
+  ]));
+  await settle();
+
+  assert.match(later.line(), /^wispcraft boot 41 /, "the count is still kept for a report");
+  assert.equal(later.shown(), false, "nothing is drawn over the game");
+});
+
+function fakeGl() {
+  const gl = {
+    RGBA: 6408,
+    UNSIGNED_BYTE: 5121,
+    TEXTURE0: 33984,
+    TEXTURE1: 33985,
+    calls: [],
+    activeTexture(unit) { this.calls.push(["activeTexture", unit]); },
+    bindTexture(target, tex) { this.calls.push(["bindTexture", target, tex]); },
+    texImage2D(...args) { this.calls.push(["texImage2D"].concat(args)); },
+    texSubImage2D(...args) { this.calls.push(["texSubImage2D"].concat(args)); },
+  };
+  return gl;
+}
+
+const lastUpload = (gl) => gl.calls.filter((c) => c[0] === "texSubImage2D").pop();
+
+test("the lightmap upload is rewritten to white and nothing else is", async () => {
+  const client = run(accountEntries());
+  await settle();
+  const gl = fakeGl();
+  const hooked = client.win().__wispcraftFullBrightHook(gl);
+  assert.equal(hooked, gl, "the same context comes back");
+  assert.equal(client.fullBright().installed, true, "the four methods were intercepted");
+
+  const px = new Uint8Array(1024).fill(9);
+  hooked.activeTexture(hooked.TEXTURE1);
+  hooked.bindTexture(3553, "lightmap");
+  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
+  const first = lastUpload(gl);
+  assert.equal(first[9].length, 1024, "still a 16x16 RGBA upload");
+  assert.ok([].every.call(first[9], (v) => v === 255), "filled with white");
+  assert.equal(client.fullBright().hits, 1, "and counted");
+
+  /* the block atlas is 16x16 as well, but it is uploaded on the texture unit, not the lightmap one */
+  hooked.activeTexture(hooked.TEXTURE0);
+  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
+  assert.equal(lastUpload(gl)[9], px, "another texture unit is left alone");
+
+  /* a second 16x16 texture on the lightmap unit is not the lightmap */
+  hooked.activeTexture(hooked.TEXTURE1);
+  hooked.bindTexture(3553, "not-the-lightmap");
+  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
+  assert.equal(lastUpload(gl)[9], px, "only the lightmap texture is rewritten");
+
+  /* the lightmap keeps being rewritten as the light changes */
+  hooked.bindTexture(3553, "lightmap");
+  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
+  assert.notEqual(lastUpload(gl)[9], px, "later light changes are white too");
+
+  client.fullBright().off();
+  hooked.bindTexture(3553, "lightmap");
+  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
+  assert.equal(lastUpload(gl)[9], px, "switched off, the upload is untouched");
+});
+
+test("full bright off from storage hands the context back untouched", async () => {
+  const client = run(accountEntries().concat([["wispcraft_fullbright", "0"]]));
+  await settle();
+  const gl = fakeGl();
+  assert.equal(client.win().__wispcraftFullBrightHook(gl), gl, "the game's own context");
+  assert.equal(client.fullBright().patched, 0, "nothing was intercepted");
 });
 
 test("both stores refusing writes still counts boots, in a cookie", async () => {
@@ -443,18 +537,22 @@ test("both stores refusing writes still counts boots, in a cookie", async () => 
 });
 
 test("a page that refuses cookies and both stores falls back to the URL hash", async () => {
-  /* file:// is exactly this: no storage, no cookie, and a hash that survives the reload */
+  /* file:// is exactly this: no storage, no cookie, and history.replaceState throwing, so only the
+     location.hash writer in the page can keep the count across the reload */
   const client = run(accountEntries(), {
     localBroken: true,
     sessionBroken: true,
+    file: true,
     hash: "#wispcraft_boot=" + encodeURIComponent(JSON.stringify({ n: 8, at: Date.now() - 2000 })),
   });
   await settle();
 
   assert.match(client.line(), /^wispcraft boot 9 /, "the hash carries the count over");
-  assert.match(client.hash(), /wispcraft_boot=/, "the new count is written back to the hash");
+  assert.equal(client.stats.replaceStateThrew, 1, "the URL was replaced the only way file:// allows");
+  assert.match(client.hash(), /^#wispcraft_boot=/, "the new count is written back to the hash");
   assert.match(decodeURIComponent(client.hash()), /"n":9/, "and it is this boot");
   assert.doesNotMatch(client.line(), /keeps no count/, "the counter is really kept");
+  assert.equal(client.shown(), true, "a boot after the first is shown");
 });
 
 test("seeding never rewrites or drops the stored accounts", async () => {
