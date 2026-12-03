@@ -79,13 +79,44 @@ minifiers rename it between builds.
 `index.html` ships a fixed `DEFAULT` (`wss://linuxontab-net.fly.dev/wisp/`) instead of probing on
 every launch, because the probe is the wrong tool for choosing the first relay:
 
-- a fixed default starts the game immediately on a first visit, with no 22-relay sweep first;
+- a fixed default starts the game immediately on a first visit, with no whole-list sweep first;
 - the page already tests the saved relay with a real proxied request and, only when that fails,
   asks the list for a relay that carries traffic — so a bad default costs one failed test, not a
   stuck page;
 - a sweep measures one round-trip to a fixed host, not throughput or stability for the server the
   player will actually join, so "always take the fastest" would still re-rank on noise and throw
   away a relay the player chose on purpose.
+
+### The curated list: 23 → 53 relays (2026-12-03)
+
+`LIST` grew from 23 entries to 53. The candidates came from the public WispScope compatibility
+sweep (`wispscope/wisp-relays/eagler-compat.json`, relays that answer an Eaglercraft launcher Origin
+and get a Minecraft status back through the same stream), but nothing was added on the strength of
+that file. Each new entry was checked here:
+
+- **`node tools/probe-relay.mjs --all`** — the launcher's own test, a real HTTP request through the
+  relay. 48 of the 53 entries carried traffic and **all 30 new ones did**. The five failures were
+  relays that were already in the list (`us-east.wisp.q13x.com`, `vibeos.sh`,
+  `wisp.anjomous.workers.dev`, `speedster.heavengtwashere.workers.dev`, `zodiac.icu`), the same
+  flaky set the sweeps above describe — not new dead weight.
+- **A TLS WebSocket handshake carrying `Origin: https://astrobunnystar.github.io`** — 30/30 answered
+  `HTTP 101 Switching Protocols`. This check is not redundant: `probe-relay.mjs` opens its socket
+  from Node with no Origin header, so on its own it cannot tell a relay that accepts the page from
+  one that answers **403** to it (`aetheris.win` is exactly that case).
+
+Rejected from the same batch: `gointospace.app` (resolves to the same address as the
+`api.hfhj.links.gointospace.app` entry), `arsenic.smartfoloo.space` (same server as
+`chat.smartfoloo.space`), `wisp.freewisp.org` (closes a Minecraft stream — it would carry the probe
+and then fail a join), `aetheris.win` (403 with a browser Origin), `achromaon.top` and
+`mex-ubg-wisp.onrender.com` (dead that day), `15.204.116.230.sslip.io` (address alias, timed out).
+Regional nodes of relays already listed are kept as separate entries (`se-asia.wisp.q13x.com`,
+`mci`/`fra`/`sin`/`nrt-wisp-node.sparkpowered.org`): they are different servers, not aliases.
+
+What it costs: a cold launch now opens 53 probes instead of 23, each with its traffic and sign-in
+stream, so up to ~106 sockets for a moment. `probeBest()` still resolves on the first relay that
+answers plus the 500 ms grace and leaves the rest to time out, so the wait before the game did not
+grow; the socket burst is the price of the choice. The order in `LIST` is the rotation's fallback
+order, not a ranking.
 
 **Moved to `7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net` on 2026-11-29.** Measured from the
 player's machine: `tools/probe-relay.mjs` carried a stream in **955 ms** (exit 0), a captured
@@ -120,8 +151,8 @@ untouched by the investigation, and a token obtained through the device-code flo
 
 **Moved off `us-east.wisp.q13x.com` on 2026-11-18.** That relay stopped carrying traffic for
 everyone at once, not just for one network: the scheduled `relay.yml` run failed with
-`DOWN 922 ms  wss://us-east.wisp.q13x.com/` on GitHub's westus2 runner while 18 of 22 relays
-passed, and the same run had passed nine hours earlier. It is also the only relay seen to refuse a
+`DOWN 922 ms  wss://us-east.wisp.q13x.com/` on GitHub's westus2 runner while 18 of the 22 relays
+the list held then passed, and the same run had passed nine hours earlier. It is also the only relay seen to refuse a
 TLS stream to `login.microsoftonline.com` outright: the client's sign-in through it dies with
 `hyper ... tls handshake eof` and never issues a device code, while the same client, freshly loaded
 with the account store emptied, shows a code within 12-18 s through `linuxontab-net`, `truffled.lol`
@@ -174,7 +205,7 @@ inlined between the `<relay-probe>` markers) that shows a black boot screen whil
 relay. Choosing a different relay by hand is **Wisp Settings → Wisp Server** in game, and the list
 below is the fallback when the saved one stops working.
 
-That fallback does not wait for all 22 relays. `probeBest()` returns as soon as a relay that can
+That fallback does not wait for the whole list. `probeBest()` returns as soon as a relay that can
 carry the session has answered and a 500 ms grace for a faster neighbour has passed, so a dead saved
 relay costs ~1.4 s measured instead of the ~6.7 s the full sweep took. A pass is remembered for 10
 minutes (`localStorage.wispcraft_relay_check`, keyed to the relay in use), so a relaunch goes
@@ -223,7 +254,7 @@ completed the sign-in handshake on its first attempt, so the second handshake ne
 when the relay was failing everything, not from a repeatable handshake failure.
 
 A failed traffic test is retried once too (3 s), for the same reason in the other direction. Those
-three sweeps returned 15, 13 and 16 of 22 relays carrying traffic, and the failing set changed every
+three sweeps returned 15, 13 and 16 of the 22 relays the list held then carrying traffic, and the failing set changed every
 time: `zodiac.icu`, `api.hfhj.links.gointospace.app`, `orbitweb.org`, `motor-cycle-part.org`,
 `dkwmkvruzebnqlmvwzhy.supabase.co`, `civil.quartinal.me`, `studyworkandmore.uk`,
 `xh4r26…ddnsfree.com` and `invisiproxy.com` each failed one sweep and passed another. Repeating the
