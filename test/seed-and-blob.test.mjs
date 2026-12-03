@@ -473,7 +473,18 @@ function fakeGl() {
 
 const lastUpload = (gl) => gl.calls.filter((c) => c[0] === "texSubImage2D").pop();
 
-test("the lightmap upload is rewritten to white and nothing else is", async () => {
+/* Minecraft's lightmap: one grey ramp, r=g=b, many levels of it */
+function lightmapRamp() {
+  const px = new Uint8Array(1024);
+  for (let i = 0; i < 256; i++) {
+    const v = 4 + ((i * 250) / 255) | 0;
+    px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = v;
+    px[i * 4 + 3] = 255;
+  }
+  return px;
+}
+
+test("the lightmap is rewritten only after it proves itself by repeating", async () => {
   const client = run(accountEntries());
   await settle();
   const gl = fakeGl();
@@ -481,37 +492,69 @@ test("the lightmap upload is rewritten to white and nothing else is", async () =
   assert.equal(hooked, gl, "the same context comes back");
   assert.equal(client.fullBright().installed, true, "the four methods were intercepted");
 
-  const px = new Uint8Array(1024).fill(9);
-  hooked.activeTexture(hooked.TEXTURE1);
+  const ramp = lightmapRamp();
+  const flat = new Uint8Array(1024).fill(9);
+  const upload = (px) => hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
+
   hooked.bindTexture(3553, "lightmap");
-  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
-  const first = lastUpload(gl);
-  assert.equal(first[9].length, 1024, "still a 16x16 RGBA upload");
-  assert.ok([].every.call(first[9], (v) => v === 255), "filled with white");
+  upload(ramp);
+  assert.equal(lastUpload(gl)[9], ramp, "one grey ramp is not proof yet");
+  upload(ramp);
+  assert.equal(lastUpload(gl)[9], ramp, "nor two");
+  assert.equal(client.fullBright().hits, 0, "nothing rewritten so far");
+  assert.equal(client.fullBright().missed, 2, "both attempts were counted as misses");
+
+  upload(ramp);
+  const third = lastUpload(gl);
+  assert.equal(third[9].length, 1024, "still a 16x16 RGBA upload");
+  assert.ok([].every.call(third[9], (v) => v === 255), "filled with white");
   assert.equal(client.fullBright().hits, 1, "and counted");
+  assert.equal(client.fullBright().proven, "lightmap", "the texture that proved itself is remembered");
 
-  /* the block atlas is 16x16 as well, but it is uploaded on the texture unit, not the lightmap one */
-  hooked.activeTexture(hooked.TEXTURE0);
-  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
-  assert.equal(lastUpload(gl)[9], px, "another texture unit is left alone");
-
-  /* a second 16x16 texture on the lightmap unit is not the lightmap */
-  hooked.activeTexture(hooked.TEXTURE1);
+  /* a second 16x16 texture is not the lightmap, ramp or not */
   hooked.bindTexture(3553, "not-the-lightmap");
-  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
-  assert.equal(lastUpload(gl)[9], px, "only the lightmap texture is rewritten");
+  upload(ramp);
+  assert.equal(lastUpload(gl)[9], ramp, "only the texture that proved itself is rewritten");
 
-  /* the lightmap keeps being rewritten as the light changes */
+  /* once proven, even a flat upload to it is the light changing, so it is whitened too */
   hooked.bindTexture(3553, "lightmap");
-  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
-  assert.notEqual(lastUpload(gl)[9], px, "later light changes are white too");
+  upload(flat);
+  assert.notEqual(lastUpload(gl)[9], flat, "later light changes are white too");
+  assert.equal(client.fullBright().hits, 2, "counted");
 
   client.fullBright().off();
-  hooked.bindTexture(3553, "lightmap");
-  hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
-  assert.equal(lastUpload(gl)[9], px, "switched off, the upload is untouched");
+  upload(ramp);
+  assert.equal(lastUpload(gl)[9], ramp, "switched off, the upload is untouched");
 });
 
+test("a 16x16 texture that is not a lightmap is left alone even when it arrives first", async () => {
+  /* the case that used to whiten the wrong texture: something else arrives before the lightmap */
+  const client = run(accountEntries());
+  await settle();
+  const gl = fakeGl();
+  const hooked = client.win().__wispcraftFullBrightHook(gl);
+  const upload = (px) => hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
+  const flat = new Uint8Array(1024).fill(9);
+  const coloured = lightmapRamp();
+  for (let i = 0; i < coloured.length; i += 4) coloured[i] = 255 - coloured[i];
+
+  hooked.bindTexture(3553, "something-else");
+  upload(flat);
+  assert.equal(lastUpload(gl)[9], flat, "a flat 16x16 texture is not a lightmap");
+  for (let i = 0; i < 4; i++) upload(coloured);
+  assert.equal(lastUpload(gl)[9], coloured, "nor is a coloured one, however often it repeats");
+  assert.equal(client.fullBright().hits, 0, "nothing was rewritten");
+  assert.equal(client.fullBright().proven, null, "and nothing was adopted");
+
+  /* the real lightmap, arriving afterwards, still proves itself and is rewritten */
+  const ramp = lightmapRamp();
+  hooked.bindTexture(3553, "lightmap");
+  upload(ramp);
+  upload(ramp);
+  upload(ramp);
+  assert.ok([].every.call(lastUpload(gl)[9], (v) => v === 255), "the lightmap is whitened");
+  assert.equal(client.fullBright().proven, "lightmap", "because this is the one that looks like one");
+});
 test("full bright off from storage hands the context back untouched", async () => {
   const client = run(accountEntries().concat([["wispcraft_fullbright", "0"]]));
   await settle();
