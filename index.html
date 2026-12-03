@@ -70,7 +70,13 @@
 /* Curated WISP relays for the launcher. One entry per distinct backend.
    Dropped on review: 18 links.gointospace.app wildcard-DNS aliases (one gateway service,
    any subdomain resolves), three sslip.io aliases of the same IP, and a relay that
-   answers 401. Each duplicate only cost a socket and a slot in the pre-flight probe. */
+   answers 401. Each duplicate only cost a socket and a slot in the pre-flight probe.
+   Grown from 23 to 53 on 2026-12-03 out of the public WispScope compatibility sweep. Every
+   entry below carried a real proxied request through the launcher's own probe and answered a
+   browser Origin with HTTP 101; the ones left out failed exactly that: the same address as an
+   entry already here (gointospace.app, arsenic.smartfoloo.space), one that closes the Minecraft
+   stream (wisp.freewisp.org), one that answers 403 to a browser Origin (aetheris.win), and two
+   that were dead on the day (achromaon.top, mex-ubg-wisp.onrender.com). */
 window.WispRelays = (function () {
   var KEY = "wispcraft_wispurl";
   /* Used only until the player picks a relay. The list is ordered for reading, not precedence:
@@ -101,7 +107,37 @@ window.WispRelays = (function () {
     "wss://invisiproxy.com/wisp/",
     "wss://xh4r26oz8gg460od.oid76seqraqkbvwx.mvd.hi.stack.ddnsfree.com/wisp/",
     "wss://api.hfhj.links.gointospace.app/wisp/",
-    "wss://dkwmkvruzebnqlmvwzhy.supabase.co/functions/v1/proxy-wisp/"
+    "wss://dkwmkvruzebnqlmvwzhy.supabase.co/functions/v1/proxy-wisp/",
+    "wss://se-asia.wisp.q13x.com/",
+    "wss://mci-wisp-node.sparkpowered.org/",
+    "wss://fra-wisp-node.sparkpowered.org/",
+    "wss://sin-wisp-node.sparkpowered.org/",
+    "wss://nrt-wisp-node.sparkpowered.org/",
+    "wss://holywisp.fracit.al/",
+    "wss://tinf0il.site/wisp/",
+    "wss://yashsurjuse-wisp.hf.space/",
+    "wss://purnhab68-gitea.hf.space/",
+    "wss://zakaon.top/wisp/",
+    "wss://definitelyscience.com/wisp/",
+    "wss://wisp.webmc.xyz/",
+    "wss://chat.smartfoloo.space/wisp/",
+    "wss://lichology.com/wisp/",
+    "wss://mages.io/wisp/",
+    "wss://lunaar.org/wisp/",
+    "wss://wisp.mercurywork.shop/",
+    "wss://petezahgames.com/wisp/",
+    "wss://edushasta.lol/wisp/",
+    "wss://zayds.wispbyte.app/",
+    "wss://app-dry-waterfall-5636.fly.dev/wisp/",
+    "wss://vela-wisp.onrender.com/",
+    "wss://tokyo.new-updates.info/wisp/",
+    "wss://browserjs-production.up.railway.app/wisp/",
+    "wss://shasta-dtg.pages.dev/wisp/",
+    "wss://hurt-agata-liventcord-api-7072e9a6.koyeb.app/wisp/",
+    "wss://superuser-wisp.wasmer.app/",
+    "wss://symbolic-jocelyne-jxo-prod-c0e42749.apps.mistral.run/",
+    "wss://pgis-wisp.getvoroa.com/",
+    "wss://ns514995.ip-167-114-208.net/api/"
   ];
 
   function normalize(url) {
@@ -343,8 +379,8 @@ window.WispRelays = (function () {
     });
   }
 
-  /* One usable relay, not the whole list. The sweep used to wait for all 22 before it could name a
-     winner, so a launch behind a dead relay sat through every slow and timed-out probe - the thing
+  /* One usable relay, not the whole list. The sweep used to wait for every relay in LIST before it
+     could name a winner, so a launch behind a dead relay sat through every slow and timed-out probe - the thing
      the player sees as a black screen. This resolves as soon as a relay that can carry the session
      has answered and a short grace for a faster neighbour has passed; `needsSignin` keeps the
      signed-out case to relays that can complete the handshake. Null when none answered. */
@@ -973,7 +1009,7 @@ window.WispRelays = (function () {
 
   /* Re-deriving the relay verdict on every launch is what made the page slow, and worst of all in
      the one case it mattered: a saved relay that fails fast (a refused socket, not a timeout) fell
-     straight through to a 22-relay sweep, so the game waited 6.5 s behind a test the browser had
+     straight through to the whole-list sweep, so the game waited 6.5 s behind a test the browser had
      already passed minutes earlier. A verdict from the last 10 minutes is therefore trusted and the
      launch goes straight through; a fresh browser still gets the full test. If the cached relay has
      died in the meantime the game still boots and Wisp Settings -> Wisp Server switches relay,
@@ -1015,7 +1051,7 @@ window.WispRelays = (function () {
       if (res.ok && (res.signin || !needsSignin)) { remember(res); return go(); }
       forget();
       /* the saved relay cannot carry the session - take the first relay that can instead of the
-         fastest of all 22, so a dead relay costs a moment rather than the whole sweep */
+         fastest of the whole list, so a dead relay costs a moment rather than the whole sweep */
       say("Your relay cannot carry the session — looking for one that can…");
       return R.probeBest(3000, 500, needsSignin).then(function (best) {
         if (best) { R.set(best.url); remember(best); }
