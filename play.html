@@ -319,7 +319,7 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
      it works on any server and no server can reset it. Off with localStorage wispcraft_fullbright =
      "0", play.html?fullbright=0, or window.__wispcraftFullBright.off() live. */
   var FULLBRIGHT_KEY = "wispcraft_fullbright";
-  var fullBrightState = { installed: false, patched: 0, hits: 0, disabled: false };
+  var fullBrightState = { installed: false, patched: 0, hits: 0, missed: 0, proven: null, samples: [], disabled: false };
   try {
     window.__wispcraftFullBright = fullBrightState;
     fullBrightState.off = function () { fullBrightState.disabled = true; };
@@ -335,16 +335,57 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
     var white = new Uint8Array(16 * 16 * 4);
     for (var i = 0; i < white.length; i++) white[i] = 255;
     var active = gl.activeTexture, bind = gl.bindTexture, image = gl.texImage2D, sub = gl.texSubImage2D;
+    var ids = typeof WeakMap === "function" ? new WeakMap() : null, nextId = 1;
+    var seen = Object.create ? Object.create(null) : {};
+    function idOf(tex) {
+      if (!tex) return null;
+      if (typeof tex !== "object" || !ids) return String(tex);
+      var n = ids.get(tex);
+      if (!n) { n = nextId++; ids.set(tex, n); }
+      return n;
+    }
+    /* A lightmap is a grey ramp - r, g and b within rounding of each other, more than one level of
+       grey - and the same texture receives it again and again as the light changes. A texture proves
+       itself by being that on three separate uploads; nothing is rewritten before it does, so a 16x16
+       texture of any other kind is passed through untouched however early it arrives. Arrival order and
+       texture unit are not part of the test: this client uploads its 16x16 assets on unit 0, and the
+       one it puts on unit 1 is a colour texture, so neither says anything about lighting. */
+    var PROOF = 3, GREY_TOL = 8;
+    function rampOf(px) {
+      var low = 255, high = 0, delta = 0;
+      for (var i = 0; i < px.length; i += 4) {
+        var r = px[i], g = px[i + 1], b = px[i + 2], d = r - g, e = g - b;
+        if (d < 0) d = -d;
+        if (e < 0) e = -e;
+        if (d > delta) delta = d;
+        if (e > delta) delta = e;
+        if (r < low) low = r;
+        if (r > high) high = r;
+      }
+      return { ramp: delta <= GREY_TOL && high > low, delta: delta, low: low, high: high };
+    }
     function upload(orig, atW, atH, atF, atT, atP) {
       return function () {
         var a = arguments;
-        if (!fullBrightState.disabled && unit === gl.TEXTURE1 &&
-            a[atW] === 16 && a[atH] === 16 && a[atF] === gl.RGBA && a[atT] === gl.UNSIGNED_BYTE &&
-            a[atP] && a[atP].length === 1024) {
-          /* the first texture to take a 16x16 upload on the lightmap unit is the lightmap: every later
-             upload of that same texture is a light change, and no other texture is ever touched */
-          if (light === null) light = bound;
-          if (bound === light) {
+        if (!fullBrightState.disabled && a[atW] === 16 && a[atH] === 16 && a[atF] === gl.RGBA &&
+            a[atT] === gl.UNSIGNED_BYTE && a[atP] && a[atP].length === 1024) {
+          var id = idOf(bound);
+          if (id !== null && light === null) {
+            var look = rampOf(a[atP]);
+            /* a few uploads kept for a report, so it can say what arrived and how it looked */
+            if (fullBrightState.samples.length < 8) {
+              fullBrightState.samples.push([unit, look.delta, look.low, look.high]);
+            }
+            if (look.ramp) seen[id] = (seen[id] || 0) + 1;
+            if (seen[id] >= PROOF) {
+              light = id;
+              fullBrightState.proven = id;
+            } else {
+              fullBrightState.missed++;
+              return orig.apply(gl, a);
+            }
+          }
+          if (id !== null && light === id) {
             var copy = Array.prototype.slice.call(a);
             copy[atP] = white;
             fullBrightState.hits++;

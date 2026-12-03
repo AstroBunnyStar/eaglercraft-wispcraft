@@ -503,16 +503,28 @@ page does instead is wrap `HTMLCanvasElement.prototype.getContext`: a `webgl`/`w
 back with `activeTexture`, `bindTexture`, `texImage2D` and `texSubImage2D` intercepted. Minecraft
 builds a 16x16 RGBA lightmap in texture unit 1 whenever the light level changes, and multiplies every
 world fragment by it; the wrapper replaces that upload's pixels with white, which is the result a
-gamma/lightmap mod gives. Only the first texture to take a 16x16 upload on unit 1 is treated as the
-lightmap, so the block atlas and every other texture are left alone.
+gamma/lightmap mod gives.
 
-It is drawing only: nothing is sent to the server and nothing is written into the world, so it works
-on any server and no server can reset it. `window.__wispcraftFullBright` reports
-`{installed, hits, patched}`, `off()` and `on()` switch it live, and it is off from boot with
-`localStorage wispcraft_fullbright = "0"` or `play.html?fullbright=0`. A browser that refuses the
-method assignment reports `installed: false` and the game runs unchanged.
-`test/seed-and-blob.test.mjs` covers the rewrite, the textures it must not touch, the live switch and
-the boot switch.
+Neither position nor arrival order is proof. A texture proves itself by what it is and what it keeps
+doing: r, g and b within 8 of each other in every pixel with more than one level of grey (a lightmap
+is a grey ramp; a flat or coloured 16x16 texture is not one), on three separate uploads. Until then
+nothing is rewritten, so a texture of any other kind is passed through untouched however early it
+arrives; once one proves itself, only that texture is rewritten, whatever else comes after. The
+texture unit is deliberately not part of the test - this client uploads its lightmap on unit 0, where
+a vanilla build uses unit 1, and the unit-1 16x16 texture it does have is a colour texture.
+
+`window.__wispcraftFullBright` counts `hits` and `missed`, names the `proven` texture id and keeps up
+to eight rejected uploads as `[unit, channel drift, lowest, highest]`, so a report says what arrived
+and why it was refused.
+
+What the client actually does, measured by watching its uploads: the first 16x16 upload the page
+sees is on **unit 0**, a boot brings about two hundred distinct 16x16 grey-ramp textures (the
+individual assets), and the single 16x16 texture it uploads on unit 1 is a colour texture - channel
+drift 248 - not a lightmap. So the old "first 16x16 on unit 1" rule whitened that colour texture
+and never touched lighting. With the proof in place nothing is whitened at the menu, which is the
+correct behaviour for a page that has not drawn a world yet. The mod therefore stays inert until one
+texture receives a grey ramp three times, which is what an in-world lightmap does every time the
+light changes.
 
 ### The Player Skin picker (`play.html` head script)
 
