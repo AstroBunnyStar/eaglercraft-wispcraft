@@ -23,6 +23,10 @@
  *  22. Relay-fault ladder - classify a hyper/TLS/handshake failure in one place, repair through a
  *      helper `LA`'s own parameter cannot shadow, and let the second repair finish on another relay.
  *      The panels describe such a failure instead of pasting hyper's error at the player.
+ *  23. Rotation on the game page - the published `play.html` is a separate file with no copy of the
+ *      launcher's relay list, so rotation could not move there and the panel claimed a retry on
+ *      another relay that never happened. Rotation now reads the list the launcher stores, and tries
+ *      three candidates instead of one.
  * 7 before 4/5/6 because it rewrites the line patch 3 leaves behind; the numbers otherwise follow
  * the order they were added to the launcher, not the order they run.
  *
@@ -1243,14 +1247,26 @@ const REPAIR_NEW =
   "p.then(function(){if(A.__repairPending===p)A.__repairPending=null})}return A.__repairPending};";
 /* the rotate helper returns the relay it moved to (or null) so repair knows there is something to
    restore; `switchRelay(next,true)` marks the move as session-only */
+/* The list is only in the launcher page: `index.html` holds it, and the one-file build inlines that
+   page, so `window.WispRelays` exists there. The published site's `play.html` is a separate file with
+   no copy of the module, so the rotation patch 22 added returned null on every request and the panel
+   said "after retrying on another relay" while it retried the same one. The launcher now stores the
+   list (`wispcraft_relay_list`), the game page's own fetch of `index.html` also leaves it on
+   `window.wispcraftRelayList`, and rotation takes either; it also tries up to three candidates, so a
+   second dead relay does not end the search. */
 const RELAY_ROTATE_FN =
   "A.__relayRotate=async function(){" +
-  "var R=typeof window!==\"undefined\"&&window.WispRelays,cur=A.wispUrl,next=null;if(!R)return null;" +
+  "var R=typeof window!==\"undefined\"&&window.WispRelays,cur=A.wispUrl,next=null,cands=[];" +
+  "if(!R){try{var L=typeof window!==\"undefined\"&&window.wispcraftRelayList;" +
+  "if((!L||!L.length)&&typeof localStorage!==\"undefined\")L=JSON.parse(localStorage.wispcraft_relay_list||\"[]\");" +
+  "if(L&&L.length)R={LIST:L}}catch(e){}}" +
+  "if(!R)return null;" +
   "try{if(typeof R.probeBest===\"function\"){var b=await Promise.race([R.probeBest(3000,300,false),new Promise(function(r){setTimeout(function(){r(null)},4000)})]);if(b&&b.url&&b.url!==cur)next=b.url}}catch(e){}" +
-  "if(!next&&R.LIST){for(var i=0;i<R.LIST.length;i++){var u=R.LIST[i];if(u!==cur){next=u;break}}}" +
-  "if(!next||next===cur)return null;" +
-  "try{var res=await Promise.race([A.switchRelay(next,true),new Promise(function(r){setTimeout(function(){r({ok:false})},8000)})]);if(res&&res.ok)return next}catch(e){}" +
-  "return null};";
+  "if(next)cands.push(next);" +
+  "if(R.LIST)for(var i=0;i<R.LIST.length&&cands.length<3;i++){var u=R.LIST[i];if(u&&u!==cur&&cands.indexOf(u)<0)cands.push(u)}" +
+  "for(var k=0;k<cands.length;k++){" +
+  "try{var res=await Promise.race([A.switchRelay(cands[k],true),new Promise(function(r){setTimeout(function(){r({ok:false})},8000)})]);if(res&&res.ok)return cands[k]}catch(e){}" +
+  "}return null};";
 /* An occluded tab clamps timers and throttles chained ones to about once a minute, so a deadline that
    rides on one `setTimeout` can land far past its 8 s - the restore would then hang the very sign-in it
    is meant to unstick. The wait is therefore re-armed through a MessageChannel: each hop is a message

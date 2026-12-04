@@ -251,7 +251,9 @@ test("the restore deadline is re-armed through a MessageChannel, not one clamped
 test("the rotate helper neither adopts nor persists the relay it moves to", () => {
   const at = js.indexOf("A.__relayRotate=async function(){");
   const rotate = js.slice(at, js.indexOf("A.repairRelay=function(", at));
-  assert.match(rotate, /A\.switchRelay\(next,true\)/, "rotation asks for a session-only move");
+  assert.match(rotate, /A\.switchRelay\(cands\[k\],true\)/, "rotation asks for a session-only move");
+  assert.match(rotate, /for\(var k=0;k<cands\.length;k\+\+\)/, "a candidate that will not come up does not end the search");
+  assert.match(rotate, /localStorage\.wispcraft_relay_list/, "the list the launcher stores is read on the game page");
   assert.doesNotMatch(rotate, /R\.set\(/, "rotation must not save the relay it picked");
   const swAt = js.indexOf("A.switchRelay=function(");
   const sw = js.slice(swAt, js.indexOf("A.__relaySwitch", swAt));
