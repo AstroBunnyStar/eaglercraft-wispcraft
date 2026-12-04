@@ -133,8 +133,8 @@ the session plus the 500 ms grace for a faster neighbour, then calls the pool's 
 of `LIST` is never opened. The hidden half of the cost went down with it: sockets that used to be
 left in flight while the game loaded are no longer opened at all.
 
-Measured here on 2026-12-04 with the page's own module, over the live network, counting a socket from
-its construction until the page closes it:
+Measured here in Node on 2026-12-04 with the page's own module, over the live network, counting a
+socket from its construction until the page closes it:
 
 | run | peak relays probed at once | peak sockets | result |
 | --- | --- | --- | --- |
@@ -144,6 +144,25 @@ its construction until the page closes it:
 The two extra sockets in the sweep are relays whose socket was still connecting when their probe gave
 up: closing a connecting socket logs a browser warning, so the probe lets it open and close itself.
 They belong to the relay being probed, not to a ninth relay being started.
+
+**The same thing in a browser.** The Node figures are one machine and one WebSocket implementation,
+so the pool was also measured in Chromium against copies of the page's own scripts, with a counter
+wrapped around `window.WebSocket` (a socket counts from its construction until the page closes it)
+and its record beaconed when the tab leaves for the game. `HEAD` (the pool) and `12d17ee` (the code
+before it, all 53 probes at once) were served from `127.0.0.1:8792` and seeded through a saved relay
+that cannot resolve (`wss://no-such-relay.invalid/wisp/`), so the launch falls through to the sweep;
+handoff is from the counter's script start to the tab leaving for `play.html`.
+
+| build | sweep peak | handoff, three cold launches | sockets still open at handoff |
+| --- | --- | --- | --- |
+| `HEAD`, pool of 8 | 8 relays, 16 sockets | 1581, 1739, 1954 ms (median 1739) | 9-10 |
+| `12d17ee`, all at once | 53 relays, 106 sockets | 1575, 1706, 1761 ms (median 1706) | 90-92 |
+
+The browser agrees with Node on the size of the burst: 8 relays and 16 sockets either way. The wait
+before the game is unchanged within noise - the medians differ by 33 ms (2%) and the ranges overlap -
+while the sockets left in the air behind the tab drop from ~90 to ~10. A healthy launch (no saved
+relay, the default probed) is one relay and 2 sockets on both builds, 745 and 762 ms against 771 ms,
+which is the path most visitors take.
 
 `probeAll()`'s deadline is now per wave (`11 s x ceil(53 / 8)`) instead of per list, because one
 wave's budget would cut the tail off a sweep and report fewer relays than the list holds; it is
