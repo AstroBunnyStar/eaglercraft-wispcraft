@@ -67,6 +67,26 @@ let scenario = { signin: [], traffic: [true] };
 let signinAttempts = 0;
 let trafficAttempts = 0;
 
+/* Socket accounting for the concurrency tests. A probe opens one socket per stream, so a relay in
+   flight costs two; counting live sockets measures how many relays the pool has open. The set is
+   replaced rather than emptied, so a socket left over from an earlier test cannot decrement into
+   the next test's count. */
+let liveSockets = new Set();
+let peakSockets = 0;
+let openedSockets = 0;
+let startedUrls = new Set();
+/* Relays in this set greet the socket and then die without ever answering a probe, so a sweep that
+   waits on them runs into its timeouts while a sweep that stops on an answer does not start them. */
+let stallUrls = new Set();
+
+function resetSockets() {
+  liveSockets = new Set();
+  peakSockets = 0;
+  openedSockets = 0;
+  startedUrls = new Set();
+  stallUrls = new Set();
+}
+
 class FakeSocket {
   constructor(url) {
     this.url = url;
@@ -75,6 +95,14 @@ class FakeSocket {
     this.stream = null;
     this.replies = [];
     FakeSocket.last = this;
+    openedSockets++;
+    startedUrls.add(url);
+    liveSockets.add(this);
+    peakSockets = Math.max(peakSockets, liveSockets.size);
+    if (stallUrls.has(url)) {
+      this.stalled = true;
+      setTimeout(() => { if (this.onclose) this.onclose(); }, 60);
+    }
     queueMicrotask(() => {
       if (this.readyState === 3) return;
       this.readyState = 1;
@@ -90,9 +118,9 @@ class FakeSocket {
         ? scenario.signin[signinAttempts++] || []
         : (scenario.traffic[trafficAttempts++] ? [HTTP_REPLY] : []);
     }
-    if (this.sent.length === 2) this.deliver(this.replies);
+    if (this.sent.length === 2 && !this.stalled) this.deliver(this.replies);
   }
-  close() { this.readyState = 3; }
+  close() { liveSockets.delete(this); this.readyState = 3; }
   deliver(chunks) {
     for (const chunk of chunks) {
       queueMicrotask(() => { if (this.onmessage) this.onmessage({ data: toArrayBuffer(chunk) }); });
@@ -290,6 +318,55 @@ test("probeBest hands back a relay that can carry the session", async () => {
   const best = await relays.probeBest(500, 100, true);
 
   assert.ok(best && best.ok && best.signin, "the relay returned can proxy and sign in");
+});
+
+test("probeBest probes a bounded number of relays at once and stops on the answer", async () => {
+  const hello = [packet(DATA, 1, serverHello())];
+  resetSockets();
+  scenario = { signin: Array.from({ length: 140 }, () => hello), traffic: Array(140).fill(true) };
+  signinAttempts = 0;
+  trafficAttempts = 0;
+  const relays = load();
+  const limit = relays.probeLimit;
+  assert.ok(Number.isInteger(limit) && limit >= 1 && limit < relays.LIST.length,
+    `the cap is a fraction of the list (${limit} of ${relays.LIST.length})`);
+  /* everything past the first wave never answers, so a launch that waited for the list would sit on
+     its timeouts instead of returning the relay it already has */
+  stallUrls = new Set(relays.LIST.slice(limit));
+  const startedAt = Date.now();
+  let best, elapsed;
+  try {
+    best = await relays.probeBest(500, 50, true);
+    elapsed = Date.now() - startedAt;
+  } finally {
+    stallUrls = new Set();
+  }
+
+  assert.ok(best && best.ok, "a relay that can carry the session is returned");
+  assert.ok(elapsed < 400, `the launch answered in ${elapsed} ms, not after a sweep of timeouts`);
+  assert.ok(peakSockets <= limit * 2, `${peakSockets} sockets open at once for a cap of ${limit} relays`);
+  assert.ok(peakSockets >= 4, `probes still run in parallel (${peakSockets} sockets)`);
+
+  const atAnswer = startedUrls.size;
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(startedUrls.size, atAnswer, "the pool started no further relay after the answer");
+  assert.ok(atAnswer < relays.LIST.length, `${atAnswer} of ${relays.LIST.length} relays were started`);
+});
+
+test("probeAll still reports one verdict per relay, a wave at a time", async () => {
+  const hello = [packet(DATA, 1, serverHello())];
+  scenario = { signin: Array.from({ length: 140 }, () => hello), traffic: Array(140).fill(true) };
+  signinAttempts = 0;
+  trafficAttempts = 0;
+  resetSockets();
+  const relays = load();
+
+  const all = await relays.probeAll(500);
+
+  assert.equal(all.length, relays.LIST.length, "every relay in the list was probed");
+  assert.ok(all.every((r) => r.ok), "every verdict settled");
+  assert.ok(peakSockets <= relays.probeLimit * 2,
+    `${peakSockets} sockets open at once for a cap of ${relays.probeLimit} relays`);
 });
 
 test("plain text and a handshake that is not a ServerHello both fail", async () => {

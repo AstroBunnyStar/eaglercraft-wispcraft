@@ -112,11 +112,44 @@ and then fail a join), `aetheris.win` (403 with a browser Origin), `achromaon.to
 Regional nodes of relays already listed are kept as separate entries (`se-asia.wisp.q13x.com`,
 `mci`/`fra`/`sin`/`nrt-wisp-node.sparkpowered.org`): they are different servers, not aliases.
 
-What it costs: a cold launch now opens 53 probes instead of 23, each with its traffic and sign-in
-stream, so up to ~106 sockets for a moment. `probeBest()` still resolves on the first relay that
-answers plus the 500 ms grace and leaves the rest to time out, so the wait before the game did not
-grow; the socket burst is the price of the choice. The order in `LIST` is the rotation's fallback
-order, not a ranking.
+What it costs: the probes are not opened all at once. The list is drained through a pool of
+`PROBE_LIMIT` (8) relays, each with its traffic and sign-in stream, so 16 sockets rather than the
+~106 a 53-way burst took ("The probe runs 8 relays at a time" below). `probeBest()` still resolves on
+the first relay that answers plus the 500 ms grace and stops the pool there, so the wait before the
+game did not grow. The order in `LIST` is the rotation's fallback order, not a ranking - though with
+a pool the head of the list is what the first wave tests, so the relays that measured fastest stay
+near the top.
+
+### The probe runs 8 relays at a time (2026-12-04)
+
+A 53-entry list turned the pre-flight into a burst: one probe per relay, each opening a traffic and a
+sign-in stream, so ~106 sockets at once. That figure came from Node on the player's machine, and a
+phone or a metered link pays it before the game has downloaded anything. `LIST` is now drained
+through a pool of `PROBE_LIMIT = 8` relays: as each probe settles the next entry starts, so a full
+sweep still tests every relay and `probeAll()` still reports all 53.
+
+The launch path did not change shape. `probeBest()` still resolves on the first relay that can carry
+the session plus the 500 ms grace for a faster neighbour, then calls the pool's `stop()`, so the rest
+of `LIST` is never opened. The hidden half of the cost went down with it: sockets that used to be
+left in flight while the game loaded are no longer opened at all.
+
+Measured here on 2026-12-04 with the page's own module, over the live network, counting a socket from
+its construction until the page closes it:
+
+| run | peak relays probed at once | peak sockets | result |
+| --- | --- | --- | --- |
+| `probeBest(3000, 500, false)` | 8 | 16 | `wss://myproxy-zeta.vercel.app/wisp/` in 863 ms (211 ms answer + grace) |
+| `probeAll(4000)` | 10 | 18 | 53 of 53 reported in 7.5 s, 48 carried traffic |
+
+The two extra sockets in the sweep are relays whose socket was still connecting when their probe gave
+up: closing a connecting socket logs a browser warning, so the probe lets it open and close itself.
+They belong to the relay being probed, not to a ninth relay being started.
+
+`probeAll()`'s deadline is now per wave (`11 s x ceil(53 / 8)`) instead of per list, because one
+wave's budget would cut the tail off a sweep and report fewer relays than the list holds; it is
+cleared when the sweep finishes, so a probe run exits as soon as the last relay answers.
+`test/relays-signin.test.mjs` pins both halves: `probeBest()` opens at most `2 x PROBE_LIMIT` sockets
+and starts no further relay after it answers, and `probeAll()` still returns one verdict per relay.
 
 **Moved to `7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net` on 2026-11-29.** Measured from the
 player's machine: `tools/probe-relay.mjs` carried a stream in **955 ms** (exit 0), a captured
@@ -207,7 +240,8 @@ below is the fallback when the saved one stops working.
 
 That fallback does not wait for the whole list. `probeBest()` returns as soon as a relay that can
 carry the session has answered and a 500 ms grace for a faster neighbour has passed, so a dead saved
-relay costs ~1.4 s measured instead of the ~6.7 s the full sweep took. A pass is remembered for 10
+relay costs ~1.4 s measured instead of the ~6.7 s the full sweep took. It also probes no more than
+eight relays at once ("The probe runs 8 relays at a time" below). A pass is remembered for 10
 minutes (`localStorage.wispcraft_relay_check`, keyed to the relay in use), so a relaunch goes
 straight through; a fresh browser, a relay the player just changed, or a verdict older than 10
 minutes gets the full test, and a failed test clears the verdict instead of leaving a stale pass
@@ -261,8 +295,8 @@ time: `zodiac.icu`, `api.hfhj.links.gointospace.app`, `orbitweb.org`, `motor-cyc
 probe four times per relay in one process showed the difference between noise and death: only
 `us-east.wisp.q13x.com`, `speedster.heavengtwashere.workers.dev` and `wisp.anjomous.workers.dev`
 opened two traffic CONNECTs every time and still failed, while every other relay answered on the
-first. One timeout is therefore noise, and `probeAll()`'s fallback deadline (11 s) clears both
-retries. `test/relays-signin.test.mjs` covers the retry: a silent first attempt that answers on the
+first. One timeout is therefore noise, and `probeAll()`'s fallback deadline (11 s per wave of
+`PROBE_LIMIT` relays) clears both retries. `test/relays-signin.test.mjs` covers the retry: a silent first attempt that answers on the
 retry carries traffic, two silent attempts still grow the label *cannot proxy*, and a first-attempt
 success is never retried.
 
