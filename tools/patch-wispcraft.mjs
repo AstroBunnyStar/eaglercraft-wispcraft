@@ -1366,6 +1366,108 @@ if ((js.match(/__wispUrl=A/g) || []).length >= 2) {
   }
 }
 
+/* ---- account renewal (patch 25) ----------------------------------------------------------------
+   The sign-in asks Microsoft for `offline_access`, so the token response carries a refresh token -
+   and the bundle threw it away. A Minecraft token lasts 24 hours, so an account that had worked
+   stopped working the next day and the only way back was a new device code. Worse, when the
+   profile refresh failed the account-select handler deleted the account outright, so a relay fault
+   or an expired token quietly removed the player's account from the list.
+
+   Three pieces now: the token response is kept (`lastMsGrant`), the account record stores
+   `refresh`, and `__renewAccount` trades that refresh token for a new Microsoft token, a new Xbox
+   token, a new Minecraft token and a fresh profile, writing the record back. A refusal is reported
+   (`__msRefused`), so the caller can tell "sign in again" from "the relay was down". */
+const RENEW_HELPERS =
+  "/* <ms-refresh> */" +
+  'A.__msRefresh=function(__rt){if(!__rt)return Promise.reject(new Error("this account has no refresh token stored - add it again to get one"));' +
+  'return __authRetry("https://login.microsoftonline.com/consumers/oauth2/v2.0/token",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({client_id:UA,grant_type:"refresh_token",scope:"XboxLive.signin offline_access",refresh_token:__rt}).toString()}).then(function(res){' +
+  'return res.json().then(null,function(){return null}).then(function(body){if(body&&body.access_token)return body;' +
+  'var why=String((body&&(body.error_description||body.error))||("HTTP "+res.status)).replace(/[<>]/g,"").slice(0,180);' +
+  /* the reason lives in `error` and the detail in `error_description`: both have to be read, or a
+     token that was simply revoked reads like a relay fault and is retried instead of reported */
+  'var __sig=String((body&&((body.error||"")+" "+(body.error_description||"")))||"");' +
+  'var __refused=/invalid_grant|interaction_required|consent_required|invalid_client/i.test(__sig);' +
+  'var err=new Error(__refused?"this sign-in can no longer be renewed ("+why+") - add the account again for a new code":"the token endpoint refused the renewal: "+why);' +
+  'err.__msRefused=__refused;throw err})})};' +
+  "/* </ms-refresh> */" +
+  "A.__renewAccount=async function(__acc){" +
+  'if(!__acc||!__acc.refresh)throw new Error("this account has no refresh token stored - add it again to get one");' +
+  "var __g=await A.__msRefresh(__acc.refresh),__ms=__g.access_token,__ygg=await lA(__ms),__user=await ZA(__ygg);" +
+  "try{A.lastMsGrant=__g}catch(e){}" +
+  'try{var __list=JSON.parse(localStorage.getItem("wispcraft_accounts")||"[]")||[];' +
+  "for(var __i=0;__i<__list.length;__i++)if(__list[__i]&&__list[__i].username===__acc.username){__list[__i].ms=__ms;__list[__i].token=__ygg;if(__g.refresh_token)__list[__i].refresh=__g.refresh_token}" +
+  'localStorage.setItem("wispcraft_accounts",JSON.stringify(__list))}catch(e){}' +
+  "try{var __a=A.authstore;if(__a){__a.user=__user;__a.yggToken=__ygg;__a.msToken=__ms}}catch(e){}" +
+  "return{ms:__ms,token:__ygg,user:__user}};";
+
+/* placed before the panel sentence, not among the join helpers: the test harnesses cut the join
+   region out of the bundle and run it as script source, where an `A.__x=` there has no `A` */
+const RENEW_ANCHOR = "A.describeError=function(";
+if (js.includes("A.__renewAccount=async function") && js.includes("A.__msRefresh=function")) {
+  lines.push("[ok]   an account can trade its refresh token for a working session");
+} else if (!js.includes(RENEW_ANCHOR)) {
+  lines.push("[skip] account renewal: the join helpers were not in the expected shape");
+} else {
+  js = js.replace(RENEW_ANCHOR, RENEW_HELPERS + RENEW_ANCHOR);
+  changed++;
+  lines.push("[fix]  an account can trade its refresh token for a working session");
+}
+
+/* the device-code poll must survive the answers the endpoint is allowed to give */
+const POLL_OLD = 'if(C.access_token)A=C;else{if("authorization_pending"!==C.error)throw new Error(`Polling failed with error: ${C.error}`);await new Promise(A=>setTimeout(A,1e3*Q))}}return A.access_token';
+const POLL_NEW = [
+  "if(C.access_token){A=C;try{window.wispcraft.lastMsGrant=C}catch(__g){}}else{",
+  "var __iv=Math.max(1000,1e3*(Number(Q)||5)),__er=String(C.error||'');",
+  "if('authorization_pending'===__er){await new Promise(function(__r){setTimeout(__r,__iv)})}",
+  "else if('slow_down'===__er){__iv=Math.min(30000,__iv+5000);await new Promise(function(__r){setTimeout(__r,__iv)})}",
+  "else if('expired_token'===__er){throw new Error('that code expired before it was approved - press Add an account for a new one')}",
+  "else if('authorization_declined'===__er||'access_denied'===__er){throw new Error('the sign-in was denied on the Microsoft page')}",
+  "else{var __why=String(C.error_description||__er||'no reason given').replace(/[<>]/g,'').slice(0,160);throw new Error('Microsoft refused the sign-in: '+__why)}}",
+  "}return A.access_token",
+].join("");
+if (js.includes(POLL_NEW)) {
+  lines.push("[ok]   the device-code poll waits out slow_down and says why a code expired");
+} else if (!js.includes(POLL_OLD)) {
+  lines.push("[skip] the device-code poll: the loop was not in the expected shape");
+} else {
+  js = js.split(POLL_OLD).join(POLL_NEW);
+  changed++;
+  lines.push("[fix]  the device-code poll waits out slow_down and says why a code expired");
+}
+
+/* the account record has to carry the refresh token, or nothing can be renewed later */
+const RECORD_OLD = "const C=localStorage.wispcraft_accounts,B={username:fI.user.name,token:fI.yggToken,ms:fI.msToken};";
+const RECORD_NEW =
+  'const C=localStorage.wispcraft_accounts,B={username:fI.user.name,token:fI.yggToken,ms:fI.msToken,refresh:(window.wispcraft.lastMsGrant&&window.wispcraft.lastMsGrant.refresh_token)||""};';
+if (js.includes(RECORD_NEW)) {
+  lines.push("[ok]   a signed-in account keeps the refresh token the sign-in paid for");
+} else if (!js.includes(RECORD_OLD)) {
+  lines.push("[skip] the account record: the sign-in handler was not in the expected shape");
+} else {
+  js = js.split(RECORD_OLD).join(RECORD_NEW);
+  changed++;
+  lines.push("[fix]  a signed-in account keeps the refresh token the sign-in paid for");
+}
+
+/* selecting an account renewed nothing and deleted it when the profile call failed */
+const SELECT_OLD =
+  'if(A)try{try{fI.msToken=A.ms,fI.yggToken=A.token,fI.user=await ZA(fI.yggToken)}catch(A){fI.yggToken=await lA(fI.msToken),fI.user=await ZA(fI.yggToken)}return localStorage.wispcraft_last_used_account=fI.user.name,void(o.disabled=!1)}catch(A){console.error(A),h()}';
+const SELECT_NEW =
+  'if(A){var __acc=A;try{try{fI.msToken=A.ms,fI.yggToken=A.token,fI.user=await ZA(fI.yggToken)}' +
+  'catch(__e0){var __re=null;try{__re=await window.wispcraft.__renewAccount(__acc)}catch(__er){}' +
+  'if(__re){fI.msToken=__re.ms,fI.yggToken=__re.token,fI.user=__re.user}else{fI.yggToken=await lA(fI.msToken),fI.user=await ZA(fI.yggToken)}}' +
+  'return localStorage.wispcraft_last_used_account=fI.user.name,void(o.disabled=!1)}' +
+  'catch(__e1){console.error(__e1);try{G.textContent=window.wispcraft.describeError(__e1)}catch(__x){}w.disabled=!1}}';
+if (js.includes(SELECT_NEW)) {
+  lines.push("[ok]   a failing account refresh renews it instead of deleting the account");
+} else if (!js.includes(SELECT_OLD)) {
+  lines.push("[skip] account select: the handler was not in the expected shape");
+} else {
+  js = js.split(SELECT_OLD).join(SELECT_NEW);
+  changed++;
+  lines.push("[fix]  a failing account refresh renews it instead of deleting the account");
+}
+
 /* the restore deadline helper and the panel sentence that reports a restore which failed */
 const descAt = js.indexOf("A.describeError=function(");
 /* the function ends where it returns its sentence: an earlier shape stopped at a different tag, so a

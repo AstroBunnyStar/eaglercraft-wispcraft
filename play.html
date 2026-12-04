@@ -1703,6 +1703,32 @@
      the boot branch and the sign-in watcher both fall back to the panel instead of booting a
      player who will be kicked by the first online-mode server they try. */
   function signedIn() { return accountUsable(); }
+  /* Every device-code sign-in asks Microsoft for `offline_access`, so the account that came back
+     carried a refresh token as well as a Minecraft token - and only the Minecraft token was kept,
+     which lasts 24 hours. A player who signed in yesterday was therefore asked for a new code today,
+     and one whose token had already expired could look signed in and still be refused by every
+     online-mode server. With the token now kept, an account whose token can no longer join renews
+     itself once at boot and the page reloads to seed the fresh one. The attempt is remembered for
+     the session, so a renewal that cannot be written back cannot loop, and a refusal (a revoked
+     account, a changed password) falls through to the sign-in panel exactly as before. */
+  var RENEW_TRIED = "wispcraft_renew_tried";
+  function renewStale() {
+    var account = lastAccount();
+    if (!account || !account.refresh) return null;
+    if (!window.wispcraft || typeof window.wispcraft.__renewAccount !== "function") return null;
+    try { if (sessionStorage.getItem(RENEW_TRIED) === "1") return null; } catch (e) {}
+    try { sessionStorage.setItem(RENEW_TRIED, "1"); } catch (e) {}
+    return window.wispcraft.__renewAccount(account).then(function () {
+      reloadOnce();
+      return true;
+    }, function (error) {
+      try {
+        console.warn("[wispcraft] the stored account could not be renewed: "
+          + String((error && error.message) || error));
+      } catch (e) {}
+      return false;
+    });
+  }
   /* The device code is collected by the poll running in this page, so a reload between approval and
      collection throws the sign-in away - which looks like "I signed in and it still says I need an
      account". While a code is on screen (or the Add button is disabled because a poll is running),
@@ -1756,10 +1782,15 @@
       if (watch()) clearInterval(timer);
     }, 1000);
   }
+  /* a stale account is renewed before the sign-in panel is opened on the player */
+  var renewing = signedIn() ? null : renewStale();
   if (signedIn()) {
     try { sessionStorage.removeItem(SEEN); } catch (e) {}
     refreshProfile();
     ensureUsername();
+  } else if (renewing) {
+    /* the reload after a successful renewal is the whole point; a refusal opens the panel */
+    renewing.then(function (renewed) { if (!renewed) start(); });
   } else if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", start);
   } else {

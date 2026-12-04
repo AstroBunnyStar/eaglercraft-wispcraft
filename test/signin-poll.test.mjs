@@ -73,12 +73,46 @@ test("an error a retry cannot fix is rethrown at once", async () => {
   assert.equal(h.calls.length, 1, `polled ${h.calls.length} times`);
 });
 
-test("a rejected code is reported, not retried", async () => {
+test("a rejected code is reported in words, not retried", async () => {
   const h = harness(() =>
     Promise.resolve({ json: () => Promise.resolve({ error: "authorization_declined" }) })
   );
-  await assert.rejects(h.poll, /authorization_declined/);
+  await assert.rejects(h.poll, /denied on the Microsoft page/);
   assert.equal(h.calls.length, 1);
+});
+
+/* the endpoint is allowed to answer these two, and neither is a reason to abandon the sign-in the
+   player is half way through */
+test("slow_down is waited out with the same device code", async () => {
+  const h = harness((url, init, n) =>
+    n === 1
+      ? Promise.resolve({ json: () => Promise.resolve({ error: "slow_down" }) })
+      : ok("mc-token-slow")
+  );
+  assert.equal(await h.poll, "mc-token-slow");
+  assert.equal(h.calls.length, 2);
+  assert.equal(bodyCode(h.calls[1]), DEVICE_CODE);
+});
+
+test("an expired code says what to do, and is not polled again", async () => {
+  const h = harness(() =>
+    Promise.resolve({ json: () => Promise.resolve({ error: "expired_token" }) })
+  );
+  await assert.rejects(h.poll, /expired before it was approved/);
+  assert.equal(h.calls.length, 1);
+});
+
+test("an unknown OAuth error carries Microsoft's own explanation", async () => {
+  const h = harness(() =>
+    Promise.resolve({
+      json: () => Promise.resolve({ error: "temporarily_unavailable", error_description: "AADSTS90033: the service is busy <try later>" }),
+    })
+  );
+  await assert.rejects(h.poll, (error) => {
+    assert.match(error.message, /temporarily_unavailable|service is busy/);
+    assert.doesNotMatch(error.message, /<|>/);
+    return true;
+  });
 });
 
 test("the poll stops after ten consecutive relay failures", async () => {

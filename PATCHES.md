@@ -1218,3 +1218,57 @@ The panel is the honest answer there, and the offline copy is the same client. V
 2026-12-04: the launcher handed off to `play.html` with no panel, the client reached *Downloading
 assets… 6.8 MB / 6.8 MB* with both worker options on, and `node --test test/compat.test.mjs` covers
 the blocker, the force flag, the storage shim, the worker fallback and the compile explanation.
+
+## Microsoft accounts keep working after the first day (2026-12-04)
+
+The sign-in asks Microsoft for `scope: "XboxLive.signin offline_access"`, and the token response it
+gets back therefore carries a **refresh token** beside the access token. The bundle kept only
+
+```js
+{ username, token /* Minecraft JWT, 24 h */, ms /* Microsoft access token, ~1 h */ }
+```
+
+so an account had one working day, and the page's own `tokenFresh()` - which judges the Minecraft
+token - was right to call it unusable. Worse, the account-select handler deleted the account when
+its profile refresh failed:
+
+```js
+catch (A) { console.error(A); h(); }   // h() removes the account from wispcraft_accounts
+```
+
+A relay fault, an expired token or a hiccup at `api.minecraftservices.com` all ended as "my account
+disappeared". Four changes now:
+
+1. **The refresh token is kept.** The poll stores its last token response on
+   `window.wispcraft.lastMsGrant`, and the account record carries `refresh`.
+2. **`__msRefresh(refresh)`** trades it at
+   `login.microsoftonline.com/consumers/oauth2/v2.0/token` for a new Microsoft token, returning the
+   whole grant (a new refresh token included, which is written back). A refusal is marked
+   `__msRefused` and says *add the account again for a new code*; a transport failure is not marked,
+   so a relay fault never signs a player out.
+3. **`__renewAccount(account)`** runs the rest of the chain the sign-in runs - Xbox Live, XSTS,
+   `login_with_xbox`, profile - and rewrites `{ ms, token, refresh }` in the store. The
+   account-select handler uses it instead of deleting the account.
+4. **The page renews at boot.** A stored account with a refresh token whose Minecraft token is stale
+   is renewed once (`wispcraft_renew_tried` remembers the attempt for the session) and the page
+   reloads to seed the fresh one. A refusal falls through to the same sign-in panel as before.
+
+### The poll now expects the answers the endpoint is allowed to give
+
+`slow_down` used to throw `Polling failed with error: slow_down` and kill a sign-in the player had
+already half-finished. It is now waited out with the interval increased (5 s per step, capped at
+30 s); `expired_token` says *that code expired before it was approved - press Add an account for a
+new one*; `authorization_declined`/`access_denied` say the sign-in was denied on the Microsoft page;
+anything else carries Microsoft's own `error_description`, with angle brackets stripped.
+
+### What was checked, and what was not
+
+Through the client's own relayed fetch on 2026-12-04, with the real client id and scope and no
+credentials: `POST .../devicecode` answered **200** with a user code, `verification_uri` on
+`www.microsoft.com` and `interval: 5`; polling that code answered **400 `authorization_pending`**,
+which is exactly what the loop waits on. `test/account-renew.test.mjs` covers the grant, the refusal,
+the transport failure and the missing token; `test/signin-poll.test.mjs` gained `slow_down`,
+`expired_token` and an unknown OAuth error. A real sign-in and a real refresh need a Microsoft
+account, so the human approval step and the renewal against a live account were **not** exercised
+here - if a renewal is refused on a real account, `__msRefresh`'s message says which of the two it
+was.
