@@ -66,6 +66,79 @@
   <!-- </picker> -->
   <noscript><a href="play.html">Play Eaglercraft</a></noscript>
 <script>
+/* <compat-preflight> */
+/* Before the tab is handed to the game, one cheap question: can this browser compile the client at
+   all? A browser without Wasm GC or WebGL 2 used to load the 43 MB page and die there with a raw
+   CompileError; here it is told what is missing, and the button still lets it through. The answer is
+   a global the launch below reads, and the force flag travels in the URL so the game page, which
+   runs its own fuller check, sees the same decision. */
+(function () {
+  "use strict";
+  var blocked = [];
+  try {
+    var wasm = typeof WebAssembly === "object" && typeof WebAssembly.validate === "function";
+    var gc = false;
+    try { gc = wasm && WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 2, 96, 0, 0, 95, 0])); } catch (e) {}
+    if (!wasm) blocked.push("This browser has no WebAssembly, which the client is built on.");
+    else if (!gc) blocked.push("This browser's WebAssembly has no garbage-collected objects (Wasm GC), which the client is compiled against. Chrome and Edge 119+, Firefox 120+ and Safari 18.2+ have it; older browsers cannot run this client at all.");
+  } catch (e) {}
+  try {
+    if (!document.createElement("canvas").getContext("webgl2")) {
+      blocked.push("This browser cannot create a WebGL 2 context, which the game draws with. Hardware acceleration being off is the usual cause.");
+    }
+  } catch (e) {
+    blocked.push("This browser cannot create a WebGL 2 context, which the game draws with.");
+  }
+  if (!blocked.length || /[?&]compat=force\b/.test(String(location.search || ""))) return;
+  window.__wispCompatBlocked = true;
+  function draw() {
+    var box = document.createElement("div");
+    box.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#080c08;color:#cfe3c6;"
+      + "overflow:auto;padding:24px 20px;box-sizing:border-box;"
+      + "font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+    var inner = document.createElement("div");
+    inner.style.cssText = "max-width:620px;margin:0 auto";
+    box.appendChild(inner);
+    var head = document.createElement("h1");
+    head.textContent = "This browser cannot run the client yet";
+    head.style.cssText = "margin:0 0 14px;font-size:.95rem;letter-spacing:.1em;text-transform:uppercase;color:#7fe04a";
+    inner.appendChild(head);
+    for (var i = 0; i < blocked.length; i++) {
+      var line = document.createElement("p");
+      line.textContent = blocked[i];
+      line.style.cssText = "margin:0 0 10px";
+      inner.appendChild(line);
+    }
+    var note = document.createElement("p");
+    note.textContent = "A current Chrome, Edge, Firefox or Safari has everything the client needs. On an iPhone or iPad the only engine is Safari's, so the fix there is updating iOS.";
+    note.style.cssText = "margin:16px 0 12px;color:#8fa088";
+    inner.appendChild(note);
+    var anyway = document.createElement("button");
+    anyway.type = "button";
+    anyway.textContent = "Try anyway";
+    anyway.style.cssText = "margin:0 8px 8px 0;padding:9px 14px;background:#131d0e;border:1px solid #33501f;"
+      + "border-radius:4px;color:#9fe36a;font:inherit;font-size:.82rem;cursor:pointer";
+    anyway.onclick = function () {
+      var parts = String(location.search || "").replace(/^\?/, "").split("&").filter(function (part) {
+        return part && !/^compat=/.test(part);
+      });
+      parts.push("compat=force");
+      location.replace(location.pathname + "?" + parts.join("&"));
+    };
+    inner.appendChild(anyway);
+    var link = document.createElement("a");
+    link.href = "https://github.com/AstroBunnyStar/eaglercraft-wispcraft/releases/latest/download/eaglercraft.html";
+    link.textContent = "Download the offline copy";
+    link.style.cssText = "display:inline-block;margin:4px 0 16px;color:#9fe36a";
+    inner.appendChild(link);
+    (document.body || document.documentElement).appendChild(box);
+  }
+  if (document.body) draw();
+  else document.addEventListener("DOMContentLoaded", draw);
+})();
+/* </compat-preflight> */
+</script>
+<script>
 /* <relay-probe> */
 /* Curated WISP relays for the launcher. One entry per distinct backend.
    Dropped on review: 18 links.gointospace.app wildcard-DNS aliases (one gateway service,
@@ -523,6 +596,8 @@ window.WispRelays = (function () {
 
   function go() {
     if (leaving) return;
+    /* a browser the pre-flight judged unable to compile the client stays on this page */
+    if (window.__wispCompatBlocked) return;
     /* held for the picker: nothing to launch until a server was chosen or the player skips it */
     if (hold && !picked) { showPicker(); return; }
     leaving = true;
@@ -542,7 +617,7 @@ window.WispRelays = (function () {
     /* a single-file build puts the client in this document: it answers here instead of loading one,
        so the same controller serves both builds */
     if (typeof window.__eaglerSingleFileHandoff === "function") return window.__eaglerSingleFileHandoff();
-    location.replace(GAME);
+    location.replace(/[?&]compat=force\b/.test(location.search) ? GAME + "?compat=force" : GAME);
   }
   function say(text) { if (hint && !leaving) hint.textContent = text; }
 

@@ -286,9 +286,12 @@ const between = (start, end) => {
 };
 const pickerStyle = between("/* <picker-style> */", "/* </picker-style> */");
 const pickerMarkup = between("<!-- <picker> -->", "<!-- </picker> -->");
-const launcherScripts = [...launcher.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+const launcherScripts = [...launcher.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1])
+  /* the compatibility pre-flight stays on the launcher page: the built page is the game page and
+     already carries the fuller <wisp-compat> check, so inlining it would ask the question twice */
+  .filter((script) => !script.includes("/* <compat-preflight> */"));
 if (launcherScripts.length !== 2) {
-  fail(`index.html should hold the relay probe and the launch controller, found ${launcherScripts.length} inline script(s)`);
+  fail(`index.html should hold the relay probe and the launch controller, found ${launcherScripts.length} other inline script(s)`);
 }
 for (const script of launcherScripts) {
   if (/<\/script/i.test(script)) fail("a launcher script holds a </script sequence, so it cannot be inlined");

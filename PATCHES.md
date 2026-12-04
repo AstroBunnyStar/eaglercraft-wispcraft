@@ -1166,3 +1166,55 @@ database with `indexedDB.open(name)` and no version creates it empty, and the cl
 `filesystem` object store and dies at *Initializing game* with *One of the specified object stores
 was not found*. `repairSavedServers()` now checks `indexedDB.databases()` before opening, and deletes
 an empty shell it ever lands on, so a first visit boots.
+
+## Browser compatibility, and what happens when a piece is missing (2026-12-04)
+
+The client is a Wasm-GC build; its module also imports the `wasm:js-string` builtins. That puts a
+hard floor under "every browser", and before this the page had no way to say so: on a browser below
+the floor it loaded 43 MB, threw a `CompileError` from inside the shell, and showed
+
+> Eaglercraft could not continue. CompileError: invalid builtin signature
+
+which reads as "the client is broken". `play.html` now carries one block (`<wisp-compat>`, before
+`wispcraft.js`) and `index.html` a smaller pre-flight (`<compat-preflight>`) that ask the same
+questions once, before anything is compiled.
+
+### The probes
+
+| probe | how | outcome |
+| --- | --- | --- |
+| WebAssembly | `typeof WebAssembly` + `validate`/`compile` | **blocker** |
+| Wasm GC | `WebAssembly.validate` of `00 61 73 6d 01 00 00 00 01 06 02 60 00 00 5f 00` - a type section holding `()->()` and one empty struct, which only validates where form `0x5f` exists | **blocker** |
+| WebGL 2 | a throwaway canvas, `getContext("webgl2", {failIfMajorPerformanceCaveat:false})`, then `WEBGL_lose_context` so the probe does not hold a context | **blocker** |
+| workers | a 17-byte blob worker, started and terminated | warning + one-thread fallback |
+| storage | `setItem`/`getItem`/`removeItem` on `localStorage` - the write is the test, because private modes and blocked third-party storage hand back an object that reads and throws on write | warning + in-memory fallback |
+| renderer | `WEBGL_debug_renderer_info` | warning when it says SwiftShader/llvmpipe |
+
+A blocker draws a panel that names the requirement and what fixes it, and the shell module returns
+before compiling. A browser the check gets wrong is not stuck: **Try anyway** reloads with
+`?compat=force`, and the launcher passes that flag on to `play.html`, so both halves of the tab make
+the same decision.
+
+### The backups
+
+- **No workers** - `serverWorker` and `meshWorkers` are built from `window.__wispCompat.workers`, so
+  the client runs on one thread instead of failing to start.
+- **Storage that throws** - `localStorage`/`sessionStorage` are replaced by in-memory stand-ins that
+  round-trip for the session, so the first settings read does not kill the boot. The panel and the
+  console say worlds and accounts will not survive a reload.
+- **Prefixed APIs** - `webkitRequestFullscreen`/`mozRequestFullScreen`/`msRequestFullscreen` and the
+  matching exits, plus `webkitAudioContext`, are bridged to the standard names, so Safari and iOS
+  reach the same calls the client makes.
+- **A compile the gate did not predict** - `__eaglerShowShellCrash` asks `__wispCompat.explain(error)`
+  first; a `builtin`/`invalid value type`/`CompileError` becomes "this browser's WebAssembly engine
+  is too old" with the advice and a copyable report, and any other crash keeps the existing screen.
+- **Every warning is copyable** - the panel's **Copy these details** writes the user agent, the
+  probe results and both lists, which is what a report needs.
+
+### What this cannot do
+
+A browser without Wasm GC, or without WebGL 2, cannot run this client - no shim supplies either.
+The panel is the honest answer there, and the offline copy is the same client. Verified in Chromium
+2026-12-04: the launcher handed off to `play.html` with no panel, the client reached *Downloading
+assets… 6.8 MB / 6.8 MB* with both worker options on, and `node --test test/compat.test.mjs` covers
+the blocker, the force flag, the storage shim, the worker fallback and the compile explanation.
