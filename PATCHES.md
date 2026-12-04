@@ -1025,6 +1025,30 @@ server: a relay that passes its launch test can still answer `Wisp destination h
 reached (code 1006)` for the address being joined. The launcher therefore checks the target itself -
 a real Wisp stream to the server address plus a status handshake, which every Java server answers.
 
+### Rotation had no list on the game page (2026-12-04)
+
+`window.WispRelays` is defined by `index.html`, and the one-file build inlines that page, so the
+download could rotate. The published site could not: `play.html` is its own file and carries no copy
+of the module, so `A.__relayRotate()` returned `null` on its first line, `repairRelay(true)` had
+nowhere to move, and the second attempt went back to the relay that had just failed. The panel then
+said *"the relay kept failing this request (TLS handshake) after retrying on another relay"* about a
+retry that never left the relay - on every device, because it is the same page on all of them.
+
+The fix is one stored key and one changed helper:
+
+- `index.html` writes `localStorage.wispcraft_relay_list` (the same addresses, as JSON) as it loads,
+  so the game page has the list without fetching the launcher or keeping a second copy of `LIST`;
+- `A.__relayRotate()` takes `window.WispRelays` when it exists, otherwise that key, otherwise
+  `window.wispcraftRelayList` (the list `play.html` already fetches from `index.html` for its reach
+  checks), and tries up to three candidates instead of one before giving up.
+
+The order in `LIST` is unchanged, and a move made here is still session-only: the player's saved
+relay is not rewritten by a rotation.
+
+`test/relay-rotate.test.mjs` pins the three sources and the multi-candidate search: with the stored
+list it moves to the first relay that is not the current one, a candidate that will not come up is
+followed by the next one, and with no list anywhere it moves nothing and dials nothing.
+
 That check belongs to a **join**, not to a ping. The Multiplayer screen pings every entry in the list
 to draw its MOTD, and a ping sweep must not probe relays or move the session: it would test servers
 nobody is joining and could switch the relay under a list that is only being drawn. Patch 9 draws

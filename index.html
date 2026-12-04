@@ -140,6 +140,11 @@ window.WispRelays = (function () {
     "wss://ns514995.ip-167-114-208.net/api/"
   ];
 
+  /* play.html is a separate file and has no copy of this module, so the bundle's rotation had no list
+     to fall back to on the published site: it tried the relay it was already on and gave up. Storing
+     the list here gives the game page one to try without fetching this file or keeping a second copy. */
+  try { localStorage.setItem("wispcraft_relay_list", JSON.stringify(LIST)); } catch (e) {}
+
   function normalize(url) {
     if (!url) return null;
     try {
