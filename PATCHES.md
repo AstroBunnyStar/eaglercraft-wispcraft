@@ -1045,6 +1045,14 @@ The fix is one stored key and one changed helper:
 The order in `LIST` is unchanged, and a move made here is still session-only: the player's saved
 relay is not rewritten by a rotation.
 
+The sentence now also names what the relay was asked for. The relay fetch marks the error with the
+URL it was dialing, and `describeError` adds that host:
+*"the relay kept failing this request (TLS handshake) for sessionserver.mojang.com after retrying on
+another relay - please try again"*. Before this, every failing step - device code, Xbox hop,
+profile, join - produced the same words, so a report could not say which one died. An error without
+a URL still reads as it did, and a real server answer (`HTTP 403`) is still passed through verbatim.
+`test/relay-stress.test.mjs` covers both.
+
 `test/relay-rotate.test.mjs` pins the three sources and the multi-candidate search: with the stored
 list it moves to the first relay that is not the current one, a candidate that will not come up is
 followed by the next one, and with no list anywhere it moves nothing and dials nothing.

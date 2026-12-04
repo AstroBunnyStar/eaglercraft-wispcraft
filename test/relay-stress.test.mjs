@@ -60,7 +60,7 @@ class FakeChannel {
 function helperHarness(plan, relays, opts = {}) {
   const state = { switches: [], sessionOnly: [], repairs: 0, url: "wss://relay-a/wisp/", stored: undefined };
   const ctx = {
-    Promise, String, Error, Object, Array, JSON, console,
+    Promise, String, Error, Object, Array, JSON, console, URL,
     /* repair's backoff must not wait: run it on the microtask queue */
     setTimeout: (fn) => { queueMicrotask(fn); return 0; },
     clearTimeout: () => {},
@@ -237,6 +237,17 @@ test("a restore that failed reaches the panel, not just the console", async () =
   const ok = helperHarness({ replace: () => Promise.reject(new Error(TLS_EOF)) });
   await ok.A.repairRelay(true);
   assert.doesNotMatch(ok.A.describeError(new Error(TLS_EOF)), /reload/i, "a restore that worked adds nothing");
+});
+
+test("the sentence names the request the relay failed on", () => {
+  const h = helperHarness({ replace: REPAIR_OK });
+  const err = new Error(TLS_EOF);
+  err.__wispUrl = "https://sessionserver.mojang.com/session/minecraft/join";
+  const said = h.A.describeError(err);
+  assert.match(said, /for sessionserver\.mojang\.com/, said);
+  assert.doesNotMatch(said, /for undefined|for null/, said);
+  assert.equal((js.match(/__wispUrl=A/g) || []).length >= 2, true, "both relay attempts mark the request");
+  assert.doesNotMatch(h.A.describeError(new Error(TLS_EOF)), / for /, "an error without a URL adds nothing");
 });
 
 test("the restore deadline is re-armed through a MessageChannel, not one clamped timer", () => {

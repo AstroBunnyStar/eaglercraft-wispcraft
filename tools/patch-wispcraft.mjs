@@ -27,6 +27,8 @@
  *      launcher's relay list, so rotation could not move there and the panel claimed a retry on
  *      another relay that never happened. Rotation now reads the list the launcher stores, and tries
  *      three candidates instead of one.
+ *  24. The failing host in the panel - a relay fault now carries the URL it was dialing, so the
+ *      sentence names the host instead of leaving the report to guess which step died.
  * 7 before 4/5/6 because it rewrites the line patch 3 leaves behind; the numbers otherwise follow
  * the order they were added to the launcher, not the order they run.
  *
@@ -1288,7 +1290,8 @@ const RELAY_DEADLINE_FN =
 const DESCRIBE_NEW =
   'A.describeError=function(e){var m=String((e&&(e.message||e.why))||e),out=m;' +
   'if(A.__relayFault(e)){var why=/tls handshake eof|UnexpectedEof/i.test(m)?"TLS handshake":/timeout/i.test(m)?"timeout":"dropped stream";' +
-  'out="the relay kept failing this request ("+why+") after retrying on another relay - please try again"}' +
+  'var tgt="";try{var __u=e&&e.__wispUrl;if(__u)tgt=" for "+new URL(String(__u)).host}catch(_){}' +
+  'out="the relay kept failing this request ("+why+")"+tgt+" after retrying on another relay - please try again"}' +
   'if(A.__relayRestore&&!A.__relayRestore.ok)out=out+" - the session could not be moved back to your relay, so reload to go back to it";' +
   'return out};';
 
@@ -1341,23 +1344,43 @@ if (rotAt < 0 || repAt < 0 || repEnd < 0) {
   }
 }
 
+/* The sentence named the relay but not what the relay was asked for, so a report of it could not say
+   whether the request that died was the device code, the Xbox hop, the profile or the join. The relay
+   fetch now marks the error with the URL it was dialing, and the sentence names that host. */
+const LA_URL_MARK = "__wispUrl=A";
+if ((js.match(/__wispUrl=A/g) || []).length >= 2) {
+  lines.push("[ok]   a relay fault carries the request it failed on, so the panel can name the host");
+} else {
+  const laAt = js.indexOf("async function LA(A,I){");
+  const laEnd = js.indexOf("async function __authRetry(", laAt);
+  const laCur = laAt < 0 || laEnd < 0 ? "" : js.slice(laAt, laEnd);
+  const laNext = laCur
+    .replace("try{return await __f()}catch(e){var m=", "try{return await __f()}catch(e){try{e.__wispUrl=A}catch(_){}var m=")
+    .replace("catch(__e2){var __m2=", "catch(__e2){try{__e2.__wispUrl=A}catch(_){}var __m2=");
+  if (!laCur || (laNext.match(/__wispUrl=A/g) || []).length < 2) {
+    lines.push("[skip] the failing request: the relay fetch was not in the expected shape");
+  } else {
+    js = js.slice(0, laAt) + laNext + js.slice(laEnd);
+    changed++;
+    lines.push("[fix]  a relay fault carries the request it failed on, so the panel can name the host");
+  }
+}
+
 /* the restore deadline helper and the panel sentence that reports a restore which failed */
 const descAt = js.indexOf("A.describeError=function(");
-const descTag = '- please try again"};';
-const descOldEnd = descAt < 0 ? -1 : js.indexOf(descTag, descAt);
+/* the function ends where it returns its sentence: an earlier shape stopped at a different tag, so a
+   changed sentence could not be found and the panel kept the old one */
+const descEndTag = "return out};";
+const descEnd = descAt < 0 ? -1 : js.indexOf(descEndTag, descAt);
 const descCanonical = descAt >= 0 && js.startsWith(DESCRIBE_NEW, descAt);
-if (descAt < 0 || (!descCanonical && descOldEnd < 0)) {
+const hasDeadline = js.indexOf(RELAY_DEADLINE_FN) >= 0;
+if (descAt < 0 || descEnd < 0) {
   lines.push("[skip] the panel sentence: describeError was not in the expected shape");
-} else if (descCanonical && js.indexOf(RELAY_DEADLINE_FN) >= 0) {
+} else if (descCanonical && hasDeadline) {
   lines.push("[ok]   a failed restore is said in the panel, and its 8 s deadline is not a clamped timer");
-} else if (descCanonical) {
-  /* the sentence is already the canonical one - only the deadline helper is missing */
-  js = js.slice(0, descAt) + RELAY_DEADLINE_FN + js.slice(descAt);
-  changed++;
-  lines.push("[fix]  a failed restore is said in the panel, and its 8 s deadline is not a clamped timer");
 } else {
-  const end = descOldEnd + descTag.length;
-  js = js.slice(0, descAt) + RELAY_DEADLINE_FN + DESCRIBE_NEW + js.slice(end);
+  const end = descEnd + descEndTag.length;
+  js = js.slice(0, descAt) + (hasDeadline ? "" : RELAY_DEADLINE_FN) + DESCRIBE_NEW + js.slice(end);
   changed++;
   lines.push("[fix]  a failed restore is said in the panel, and its 8 s deadline is not a clamped timer");
 }
