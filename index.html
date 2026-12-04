@@ -346,7 +346,7 @@ window.WispRelays = (function () {
      evidence that the relay is down. The handshake retry runs only once traffic has been carried,
      so a relay that cannot proxy at all costs one traffic retry plus one handshake, never a chain.
      Worst case is timeout + TRAFFIC_RETRY_MS, then SIGNIN_RETRY_MS, which probeAll's deadline
-     allows for. */
+     allows for (probeAll's deadline is per wave of PROBE_LIMIT relays). */
   var SIGNIN_RETRY_MS = 3000, TRAFFIC_RETRY_MS = 3000;
 
   function probe(url, timeout) {
@@ -379,15 +379,47 @@ window.WispRelays = (function () {
     });
   }
 
+  /* How many relays may be probed at once. A cold launch used to open the whole list together - 53
+     probes, each a traffic and a sign-in stream, so up to ~106 sockets - which is a burst a phone or
+     a metered link pays for before the game has downloaded a byte. The pool below takes the next
+     relay as each one settles, and the first wave is the head of LIST, where the relays that
+     measured fastest are. probeBest() still resolves on the first relay that answers, so the wait
+     before the game stays a first-wave wait, not a whole-list one. */
+  var PROBE_LIMIT = 8;
+
+  /* Runs LIST through probe() at most PROBE_LIMIT at a time. `onResult(index, result)` sees each
+     settled probe with its place in LIST; `onDone()` runs once the list is exhausted. The returned
+     stop() ends the run - a launch that already has its relay does not open the rest of the list,
+     which is the whole point of the limit. Probes already in flight are left to their timeouts. */
+  function sweep(timeout, onResult, onDone) {
+    var next = 0, active = 0, stopped = false;
+    function start(index) {
+      active++;
+      probe(LIST[index], timeout).then(function (r) {
+        active--;
+        if (!stopped) onResult(index, r);
+        pump();
+      });
+    }
+    function pump() {
+      if (stopped) return;
+      while (active < PROBE_LIMIT && next < LIST.length) start(next++);
+      if (next >= LIST.length && active === 0) { stopped = true; onDone(); }
+    }
+    pump();
+    return { stop: function () { stopped = true; } };
+  }
+
   /* One usable relay, not the whole list. The sweep used to wait for every relay in LIST before it
      could name a winner, so a launch behind a dead relay sat through every slow and timed-out probe - the thing
      the player sees as a black screen. This resolves as soon as a relay that can carry the session
-     has answered and a short grace for a faster neighbour has passed; `needsSignin` keeps the
-     signed-out case to relays that can complete the handshake. Null when none answered. */
+     has answered and a short grace for a faster neighbour has passed, and the pool stops there
+     instead of starting the rest; `needsSignin` keeps the signed-out case to relays that can
+     complete the handshake. Null when none answered. */
   function probeBest(timeout, grace, needsSignin) {
     var t = timeout || 3500, g = typeof grace === "number" ? grace : 500;
     return new Promise(function (resolve) {
-      var out = [], left = LIST.length, done = false, timer = null, backstop = null;
+      var out = [], done = false, timer = null, backstop = null, pool = null;
       function usable() {
         var ok = out.filter(function (r) { return r && r.ok; });
         var canSignIn = ok.filter(function (r) { return r.signin; });
@@ -399,17 +431,16 @@ window.WispRelays = (function () {
         done = true;
         if (timer) clearTimeout(timer);
         if (backstop) clearTimeout(backstop);
+        if (pool) pool.stop();
         resolve(usable());
       }
-      LIST.forEach(function (u, i) {
-        probe(u, t).then(function (r) {
-          out[i] = r;
-          if (--left === 0) return finish();
-          if (!timer && r.ok && (!needsSignin || r.signin)) timer = setTimeout(finish, g);
-        });
-      });
-      /* the same backstop probeAll uses: one relay that never settles must not stall the launch */
+      /* the same backstop probeAll uses: one relay that never settles must not stall the launch, and
+         it does not grow with the pool, because the launch gives up on the same budget as before */
       backstop = setTimeout(finish, Math.max(t + 500, 11000));
+      pool = sweep(t, function (i, r) {
+        out[i] = r;
+        if (!timer && r.ok && (!needsSignin || r.signin)) timer = setTimeout(finish, g);
+      }, finish);
     });
   }
 
@@ -418,15 +449,20 @@ window.WispRelays = (function () {
   function probeAll(timeout) {
     var t = timeout || 3500;
     return new Promise(function (resolve) {
-      var out = [], left = LIST.length, done = false;
-      function finish() { if (done) return; done = true; resolve(out.filter(Boolean)); }
-      LIST.forEach(function (u, i) {
-        probe(u, t).then(function (r) { out[i] = r; if (--left === 0) finish(); });
-      });
-      /* the chain above can need longer than one probe timeout - a failed traffic test is retried
+      var out = [], done = false, backstop = null;
+      function finish() {
+        if (done) return;
+        done = true;
+        if (backstop) clearTimeout(backstop);
+        resolve(out.filter(Boolean));
+      }
+      /* A probe's chain can need longer than one probe timeout - a failed traffic test is retried
          and a failed handshake is retried after that - and resolving early drops relays from the
-         list, so the fallback must clear both retries */
-      setTimeout(finish, Math.max(t + 500, 11000));
+         list. The pool draws the list PROBE_LIMIT at a time, so the deadline covers one such wave
+         per PROBE_LIMIT relays; a single wave's budget would cut the tail off a full sweep. */
+      var wave = Math.max(t + 500, 11000);
+      backstop = setTimeout(finish, wave * Math.ceil(LIST.length / PROBE_LIMIT));
+      sweep(t, function (i, r) { out[i] = r; }, finish);
     });
   }
 
@@ -434,7 +470,7 @@ window.WispRelays = (function () {
      has to name a next one even when no probe answers; the order here is that fallback order. */
   return { DEFAULT: DEFAULT, LIST: LIST, host: host, stored: stored, current: current,
            set: set, clear: clear, probe: probe, probeSignIn: probeSignIn,
-           probeAll: probeAll, probeBest: probeBest, signinHost: SIGNIN_HOST,
+           probeAll: probeAll, probeBest: probeBest, probeLimit: PROBE_LIMIT, signinHost: SIGNIN_HOST,
            signinHello: helloBytes, tlsVerdict: tlsVerdict };
 })();
 /* </relay-probe> */
