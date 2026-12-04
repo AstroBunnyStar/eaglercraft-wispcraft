@@ -29,6 +29,13 @@
  *      three candidates instead of one.
  *  24. The failing host in the panel - a relay fault now carries the URL it was dialing, so the
  *      sentence names the host instead of leaving the report to guess which step died.
+ *  25. Account renewal - the sign-in asked for `offline_access` and threw the refresh token away, so
+ *      an account died within a day; the record keeps it now, `__renewAccount` trades it for a whole
+ *      new session, the account handler renews instead of deleting, and the poll waits out
+ *      `slow_down` instead of ending a half-finished sign-in.
+ *  26. The account line in Wisp Settings - one line under the picker says whether the saved account
+ *      can still join and when its token runs out, and Renew trades the stored token for a session
+ *      instead of asking for a new code.
  * 7 before 4/5/6 because it rewrites the line patch 3 leaves behind; the numbers otherwise follow
  * the order they were added to the launcher, not the order they run.
  *
@@ -1466,6 +1473,121 @@ if (js.includes(SELECT_NEW)) {
   js = js.split(SELECT_OLD).join(SELECT_NEW);
   changed++;
   lines.push("[fix]  a failing account refresh renews it instead of deleting the account");
+}
+
+/* ---- the account line in Wisp Settings (patch 26) ----------------------------------------------
+   The picker said nothing about the account it had selected: whether it could still join an online
+   server, and when its Minecraft token runs out. A line under it now answers both from the saved
+   JWT's own `exp` (no network call), and a Renew button trades the stored refresh token for a new
+   session instead of sending the player back through a device code. */
+const HEALTH_HELPERS = [
+  "/* <account-health> */",
+  "function __healthTokenExp(__t){try{",
+  "var __p=String(__t||'').split('.');if(__p.length<2||!__p[1])return 0;",
+  "var __b=__p[1].replace(/-/g,'+').replace(/_/g,'/');while(__b.length%4)__b+='=';",
+  "var __j=JSON.parse(atob(__b)),__e=Number(__j&&__j.exp)||0;return __e>0?__e*1e3:0}catch(__x){return 0}}",
+  "function __healthSpan(__ms){",
+  "var __m=Math.round(Math.abs(__ms)/6e4),__d=Math.floor(__m/1440),__h=Math.floor(__m%1440/60),__r=__m%60;",
+  "var __t=__d?__d+' d'+(__h?' '+__h+' h':''):__h?__h+' h'+(__r?' '+__r+' min':''):__m+' min';",
+  "return __ms<0?__t+' ago':'in '+__t}",
+  "function __healthText(__acc){",
+  "if(!__acc)return '';",
+  "var __exp=__healthTokenExp(__acc.token),__now=Date.now();",
+  "if(!__exp)return 'Cannot join online servers: this account has no saved Minecraft token - add it again.';",
+  "var __clock=new Date(__exp).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),__rel=__healthSpan(__exp-__now);",
+  "if(__exp<=__now)return 'Cannot join online servers: the token ran out '+__rel+' (at '+__clock+')'+(__acc.refresh?' - press Renew.':' - add the account again.');",
+  "return 'Can join online servers: the token runs out '+__rel+' (at '+__clock+')'+(__acc.refresh?'.':' - no renewal is stored, so add the account again after that.');}",
+  "function __healthFind(__name){var __l=jI()||[];for(var __i=0;__i<__l.length;__i++)if(__l[__i]&&__l[__i].username===__name)return __l[__i];return null}",
+  "function __healthUpdate(){try{",
+  "var __el=document.querySelector('#account_health');if(!__el)return '';",
+  "var __sel=document.querySelector('#account_select'),__acc=__healthFind(__sel?__sel.value:'');",
+  "var __txt=__healthText(__acc);__el.textContent=__txt;",
+  "var __btn=document.querySelector('#renewbutton');if(__btn)__btn.disabled=!(__acc&&__acc.refresh);",
+  "return __txt}catch(__e){return ''}}",
+  "function __healthRenew(){",
+  "var __sel=document.querySelector('#account_select'),__btn=document.querySelector('#renewbutton'),__st=document.querySelector('#account_status');",
+  "var __acc=__healthFind(__sel?__sel.value:'');",
+  "if(!__acc||!__acc.refresh){if(__st)__st.textContent='This account has no saved renewal - add it again for a new code.';return}",
+  "if(__btn)__btn.disabled=!0;if(__st)__st.textContent='Renewing the saved sign-in...';",
+  "return window.wispcraft.__renewAccount(__acc).then(function(__r){",
+  "try{fI.msToken=__r.ms,fI.yggToken=__r.token,fI.user=__r.user,localStorage.wispcraft_last_used_account=__r.user.name}catch(__e){}",
+  "if(__st)__st.textContent='Renewed - this account can join online servers again.';__healthUpdate();",
+  "setTimeout(function(){try{if(__st&&/^Renewed/.test(__st.textContent))__st.textContent=''}catch(__e){}},6e3)",
+  "},function(__e){if(__st)__st.textContent='Could not renew: '+String((window.wispcraft.describeError&&window.wispcraft.describeError(__e))||(__e&&__e.message)||__e);__healthUpdate()})}",
+  "/* </account-health> */",
+].join("");
+if (js.includes("__healthRenew")) {
+  lines.push("[ok]   the settings say whether the account can join, and Renew trades the stored token");
+} else if (!js.includes(RENEW_ANCHOR)) {
+  lines.push("[skip] the account line: the panel sentence was not in the expected shape");
+} else {
+  js = js.replace(RENEW_ANCHOR, HEALTH_HELPERS + RENEW_ANCHOR);
+  changed++;
+  lines.push("[fix]  the settings say whether the account can join, and Renew trades the stored token");
+}
+
+/* the markup: the line itself, and the button that renews instead of asking for a code */
+const HEALTH_MARKUP = [
+  [
+    ".settings-ui #account_status {\\n                text-align: center;\\n            }",
+    ".settings-ui #account_status {\\n                text-align: center;\\n            }\\n\\n" +
+      "            .settings-ui #account_health {\\n                text-align: center;\\n                font-size: 13px;\\n                color: #cdd6f4;\\n                min-height: 1.2em;\\n            }",
+  ],
+  [
+    '</select>\\n                    <p id="account_status"></p>',
+    '</select>\\n                    <p id="account_health"></p>\\n                    <p id="account_status"></p>',
+  ],
+  [
+    '<button class="button" id="removebutton" disabled>Remove account</button>',
+    '<button class="button" id="renewbutton" disabled>Renew</button>\\n                        ' +
+      '<button class="button" id="removebutton" disabled>Remove account</button>',
+  ],
+];
+/* and the wiring: the line follows the picker, the add, the remove and every open of the panel */
+const HEALTH_WIRING = [
+  [
+    "o.onclick=h,w.onclick=async()=>{",
+    'o.onclick=()=>{h(),__healthUpdate()},i.addEventListener("change",__healthUpdate),' +
+      'document.querySelector("#renewbutton").onclick=__healthRenew,w.onclick=async()=>{',
+  ],
+  [
+    'G.innerHTML="",i.value=fI.user.name,w.disabled=!1,localStorage.wispcraft_last_used_account=fI.user.name',
+    'G.innerHTML="",i.value=fI.user.name,w.disabled=!1,localStorage.wispcraft_last_used_account=fI.user.name,__healthUpdate()',
+  ],
+  [
+    "localStorage.seen_about||(Q.click(),localStorage.seen_about=1)}",
+    "localStorage.seen_about||(Q.click(),localStorage.seen_about=1),__healthUpdate()}",
+  ],
+  [
+    "document.exitFullscreen().catch(()=>{})}",
+    "document.exitFullscreen().catch(()=>{}),__healthUpdate()}",
+  ],
+  /* a picker that falls back to "no account" (NONE, or a selection that could not be renewed) has no
+     account to describe, so the line has to follow it there instead of keeping the old account's */
+  [
+    'if("no-account"===i.value)return fI.user=null,fI.yggToken="",localStorage.wispcraft_last_used_account="no-account",void(o.disabled=!0)',
+    'if("no-account"===i.value)return fI.user=null,fI.yggToken="",localStorage.wispcraft_last_used_account="no-account",o.disabled=!0,__healthUpdate(),void 0',
+  ],
+  [
+    'i.value="no-account",fI.user=null,fI.yggToken="",localStorage.wispcraft_last_used_account="no-account",o.disabled=!0}',
+    'i.value="no-account",fI.user=null,fI.yggToken="",localStorage.wispcraft_last_used_account="no-account",o.disabled=!0,__healthUpdate()}',
+  ],
+];
+for (const [label, pairs] of [
+  ["the account line sits under the picker, with a Renew button beside Add and Remove", HEALTH_MARKUP],
+  ["the account line follows the picker, the add, the remove and every open of the panel", HEALTH_WIRING],
+]) {
+  const done = pairs.every(([, next]) => js.includes(next));
+  const usable = pairs.every(([old]) => js.includes(old));
+  if (done) {
+    lines.push("[ok]   " + label);
+  } else if (!usable) {
+    lines.push("[skip] the account line: the settings markup was not in the expected shape");
+  } else {
+    for (const [old, next] of pairs) if (!js.includes(next)) js = js.replace(old, next);
+    changed++;
+    lines.push("[fix]  " + label);
+  }
 }
 
 /* the restore deadline helper and the panel sentence that reports a restore which failed */
