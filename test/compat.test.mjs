@@ -106,7 +106,9 @@ function realm(opts = {}) {
     navigator: { userAgent: "test-agent", clipboard: null },
     location: { search: opts.search || "", href: "https://example.invalid/play.html", replace() {} },
     document,
-    WebAssembly: opts.webassembly === undefined ? WebAssembly : opts.webassembly,
+    WebAssembly: opts.webassembly === undefined
+      ? (opts.wasmStub ? opts.wasmStub.api : wasmStub(opts).api)
+      : opts.webassembly,
     Worker: opts.worker === "none" ? undefined : function Worker(url) {
       if (opts.worker === "throws") throw new Error("Worker refused");
       this.terminate = () => {};
@@ -133,14 +135,36 @@ function realm(opts = {}) {
   return { win, appended, consoleLines, document };
 }
 
+/* The host's own WebAssembly is not the browser being simulated: Node 20 answers `false` for the GC
+   probe and Node 26 answers `true`, so a test that leaned on the runtime would pass or fail by the
+   engine it runs on. The stub records the bytes the gate probes with, which is the part worth
+   asserting, and answers the way a current browser does. */
+function wasmStub(opts = {}) {
+  const seen = [];
+  return {
+    seen,
+    api: {
+      validate(bytes) {
+        seen.push(Array.from(bytes));
+        return opts.gc !== false;
+      },
+      compile: () => Promise.resolve({}),
+      compileStreaming: () => Promise.resolve({}),
+    },
+  };
+}
+
 const NO_WASM = { validate: () => false, compile: () => Promise.reject(new Error("no")), compileStreaming: () => Promise.reject(new Error("no")) };
+const GC_MODULE = "0,97,115,109,1,0,0,0,1,6,2,96,0,0,95,0";
 
 test("a browser with everything gets no blockers and is not held back", () => {
-  const { win, appended } = realm();
+  const stub = wasmStub();
+  const { win, appended } = realm({ wasmStub: stub });
   const compat = win.__wispCompat;
   assert.equal(compat.blocked, false, JSON.stringify(compat.blockers));
   assert.equal(compat.blockers.length, 0, "no blockers");
   assert.equal(compat.warnings.length, 0, "no warnings");
+  assert.equal(stub.seen.map((bytes) => bytes.join(",")).join(" | "), GC_MODULE, "the gate probes with the GC module");
   assert.equal(compat.caps.wasm, true);
   assert.equal(compat.caps.webgl2, true);
   assert.equal(compat.caps.workers, true);
