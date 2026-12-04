@@ -1,6 +1,291 @@
 <!DOCTYPE html>
 <html style="width:100%;height:100%;background-color:black;">
 <head>
+<script>
+/* <wisp-compat> */
+/* What this browser can do, decided before any of the client is compiled.
+
+   The client is a Wasm-GC build: it needs WebAssembly with the garbage-collection proposal and a
+   WebGL 2 context, and its module imports the `wasm:js-string` builtins. When one of those is
+   missing, the page used to compile, throw from deep inside the shell and print a raw CompileError -
+   which reads as "the client is broken" rather than "this browser is too old". This checks the
+   requirements once, before anything is compiled, and reports the one that is missing in words a
+   player can act on.
+
+   It also carries the backups that keep a supported browser working when a single facility is not:
+     - storage that throws on write (private modes, third-party storage blocked) is replaced by
+       in-memory storage, so a settings read does not kill the boot;
+     - a browser that refuses background workers runs the client on one thread instead of failing;
+     - prefixed fullscreen and AudioContext are bridged, so Safari and iOS reach the same code.
+
+   A browser that this check judges wrongly can still be let through: `?compat=force`, or the button
+   on the panel. Nothing here blocks singleplayer, and nothing here contacts the network. */
+(function () {
+  "use strict";
+  var caps = Object.create(null), blockers = [], warnings = [];
+  var FORCE = "wispcraft_compat_force";
+
+  /* the smallest storage object that behaves like the real one for a session */
+  function memoryStore() {
+    var data = Object.create(null);
+    var api = {
+      getItem: function (k) { k = String(k); return k in data ? data[k] : null; },
+      setItem: function (k, v) { data[String(k)] = String(v); },
+      removeItem: function (k) { delete data[String(k)]; },
+      clear: function () { data = Object.create(null); },
+      key: function (i) { return Object.keys(data)[i] || null; }
+    };
+    try {
+      Object.defineProperty(api, "length", { get: function () { return Object.keys(data).length; } });
+    } catch (e) {}
+    return api;
+  }
+
+  /* Safari in private mode and a frame with third-party storage blocked both hand back an object
+     whose read works and whose write throws - so the write is the test, not the object */
+  function usable(name) {
+    try {
+      var store = window[name];
+      if (!store) return null;
+      store.setItem("__wisp_probe", "1");
+      var ok = store.getItem("__wisp_probe") === "1";
+      store.removeItem("__wisp_probe");
+      return ok ? store : null;
+    } catch (e) { return null; }
+  }
+
+  function installStorage() {
+    if (usable("localStorage")) {
+      caps.localStorage = true;
+    } else {
+      caps.localStorage = false;
+      var shim = memoryStore();
+      try { Object.defineProperty(window, "localStorage", { configurable: true, value: shim }); }
+      catch (e) { try { window.localStorage = shim; } catch (e2) {} }
+      warnings.push("This browser will not let the page save anything - private browsing, or a frame with third-party storage blocked. The game runs now, but settings, accounts and worlds are gone when the page is reloaded.");
+    }
+    if (!usable("sessionStorage")) {
+      var session = memoryStore();
+      try { Object.defineProperty(window, "sessionStorage", { configurable: true, value: session }); }
+      catch (e) { try { window.sessionStorage = session; } catch (e2) {} }
+    }
+  }
+
+  function probeWasm() {
+    caps.wasm = typeof WebAssembly === "object" && typeof WebAssembly.validate === "function"
+      && typeof WebAssembly.compile === "function";
+    if (!caps.wasm) {
+      blockers.push("This browser has no WebAssembly, which every version of this client is built on.");
+      return;
+    }
+    try {
+      /* magic and version, then a type section holding ()->() and one empty struct: the 0x5f type
+         form only validates where the garbage-collection proposal exists, and the client is
+         compiled against it */
+      caps.wasmGC = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 2, 96, 0, 0, 95, 0]));
+    } catch (e) { caps.wasmGC = false; }
+    if (!caps.wasmGC) {
+      blockers.push("This browser's WebAssembly engine has no garbage-collected objects (Wasm GC), which the client is compiled against. Chrome and Edge 119+, Firefox 120+ and Safari 18.2+ have it; older ones cannot run this client at all.");
+    }
+  }
+
+  function probeGL() {
+    var ctx = null;
+    try {
+      ctx = document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: false });
+    } catch (e) { ctx = null; }
+    caps.webgl2 = !!ctx;
+    if (!ctx) {
+      blockers.push("This browser cannot give the page a WebGL 2 context, which the game draws with. Hardware acceleration turned off, a blocklisted driver or a remote desktop session are the usual causes - turning acceleration on, or another browser, fixes it.");
+      return;
+    }
+    try {
+      var ext = ctx.getExtension("WEBGL_debug_renderer_info");
+      caps.renderer = String(ctx.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : ctx.RENDERER) || "");
+      if (/swiftshader|llvmpipe|softpipe|software|basic render/i.test(caps.renderer)) {
+        warnings.push("This browser is drawing WebGL in software (" + caps.renderer + "). The client runs, but slowly - turning on hardware acceleration makes it playable.");
+      }
+    } catch (e) {}
+    try {
+      /* release the probe context: some drivers cap how many a page may hold */
+      var lose = ctx.getExtension("WEBGL_lose_context");
+      if (lose) lose.loseContext();
+    } catch (e) {}
+  }
+
+  function probeWorkers() {
+    var url = null;
+    caps.workers = false;
+    try {
+      if (typeof Worker === "function" && typeof Blob === "function" && window.URL && URL.createObjectURL) {
+        url = URL.createObjectURL(new Blob(["self.postMessage(1)"], { type: "text/javascript" }));
+        var worker = new Worker(url);
+        worker.terminate();
+        caps.workers = true;
+      }
+    } catch (e) { caps.workers = false; }
+    try { if (url) URL.revokeObjectURL(url); } catch (e) {}
+    if (!caps.workers) {
+      warnings.push("This browser will not start background workers here, so the client runs everything on one thread. It works; chunks, the mesh and the integrated server are slower.");
+    }
+  }
+
+  /* prefixes that Safari, iOS and older Edge still need, bridged once so the client calls one name */
+  function bridgePrefixes() {
+    try {
+      if (!window.AudioContext && window.webkitAudioContext) window.AudioContext = window.webkitAudioContext;
+    } catch (e) {}
+    try {
+      var proto = window.Element && window.Element.prototype;
+      if (proto && !proto.requestFullscreen) {
+        var request = proto.webkitRequestFullscreen || proto.mozRequestFullScreen || proto.msRequestFullscreen;
+        if (request) proto.requestFullscreen = function (opts) { return request.call(this, opts); };
+      }
+      if (!document.exitFullscreen) {
+        var exit = document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+        if (exit) document.exitFullscreen = function () { return exit.call(document); };
+      }
+    } catch (e) {}
+  }
+
+  function forced() {
+    try { if (/[?&]compat=force\b/.test(String(location.search))) return true; } catch (e) {}
+    try { return sessionStorage.getItem(FORCE) === "1"; } catch (e) { return false; }
+  }
+
+  function details() {
+    return [
+      "User agent: " + (navigator.userAgent || "?"),
+      "Page: " + (location.href || "?"),
+      "WebAssembly: " + (caps.wasm ? "yes" : "no") + ", GC: " + (caps.wasmGC ? "yes" : "no"),
+      "WebGL 2: " + (caps.webgl2 ? "yes" : "no") + (caps.renderer ? " (" + caps.renderer + ")" : ""),
+      "Workers: " + (caps.workers ? "yes" : "no") + ", storage: " + (caps.localStorage ? "yes" : "no"),
+      "Blockers: " + (blockers.length ? blockers.join(" | ") : "none"),
+      "Warnings: " + (warnings.length ? warnings.join(" | ") : "none")
+    ].join("\n");
+  }
+
+  function copyText(text, done) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+        return;
+      }
+    } catch (e) {}
+    try {
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.style.cssText = "position:fixed;left:-9999px";
+      document.body.appendChild(area);
+      area.select();
+      var ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      done(ok);
+    } catch (e) { done(false); }
+  }
+
+  function panelBox() {
+    var box = document.getElementById("wisp_compat_panel");
+    if (box) return box;
+    box = document.createElement("div");
+    box.id = "wisp_compat_panel";
+    box.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#080c08;color:#cfe3c6;"
+      + "overflow:auto;padding:24px 20px 32px;box-sizing:border-box;"
+      + "font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace";
+    var inner = document.createElement("div");
+    inner.style.cssText = "max-width:640px;margin:0 auto";
+    box.appendChild(inner);
+    (document.body || document.documentElement).appendChild(box);
+    return inner;
+  }
+
+  function line(parent, text, style) {
+    var p = document.createElement("p");
+    p.textContent = text;
+    p.style.cssText = style || "margin:0 0 10px";
+    parent.appendChild(p);
+    return p;
+  }
+
+  function button(parent, text, onClick) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.textContent = text;
+    b.style.cssText = "margin:0 8px 8px 0;padding:9px 14px;background:#131d0e;border:1px solid #33501f;"
+      + "border-radius:4px;color:#9fe36a;font:inherit;font-size:.82rem;cursor:pointer";
+    b.onclick = onClick;
+    parent.appendChild(b);
+    return b;
+  }
+
+  function show(reason) {
+    var box = panelBox();
+    if (box.childNodes.length) return box;
+    var h = document.createElement("h1");
+    h.textContent = reason || "This browser cannot run the client yet";
+    h.style.cssText = "margin:0 0 14px;font-size:.95rem;letter-spacing:.1em;text-transform:uppercase;color:#7fe04a";
+    box.appendChild(h);
+    for (var i = 0; i < blockers.length; i++) line(box, blockers[i]);
+    for (var j = 0; j < warnings.length; j++) {
+      line(box, warnings[j], "margin:0 0 10px;color:#a8a06a");
+    }
+    line(box, "A current Chrome, Edge, Firefox or Safari has everything the client needs. On an iPhone or iPad the only engine is Safari's, so the fix there is updating iOS. The downloadable copy runs the same client.", "margin:16px 0 12px;color:#8fa088");
+    button(box, "Try anyway", function () {
+      var url = String(location.href).replace(/[?&]compat=force\b/g, "");
+      url = url + (url.indexOf("?") >= 0 ? "&" : "?") + "compat=force";
+      location.replace(url);
+    });
+    var copy = button(box, "Copy these details", function () {
+      copyText(details(), function (ok) { copy.textContent = ok ? "Copied" : "Could not copy"; });
+    });
+    var link = document.createElement("a");
+    link.href = "https://github.com/AstroBunnyStar/eaglercraft-wispcraft/releases/latest/download/eaglercraft.html";
+    link.textContent = "Download the offline copy";
+    link.style.cssText = "display:inline-block;margin:4px 0 16px;color:#9fe36a";
+    box.appendChild(link);
+    return box;
+  }
+
+  /* a compile that still fails: the shell's crash screen asks here first, so a browser missing one
+     proposal reads as a missing feature instead of "Eaglercraft could not continue" */
+  function explain(error) {
+    var text = String((error && (error.message || error.name)) || error || "");
+    if (!/builtin|js-string|invalid value type|invalid section|unexpected section|CompileError|unknown type|malformed/i.test(text)) return false;
+    blockers.length = 0;
+    blockers.push("The client could not be compiled for this browser: its WebAssembly engine is missing a feature the client needs (" + text + "). A current Chrome, Edge, Firefox or Safari compiles it.");
+    show("This browser's WebAssembly engine is too old");
+    try { console.error("[wispcraft] compile refused: " + text + "\n" + details()); } catch (e) {}
+    return true;
+  }
+
+  installStorage();
+  probeWasm();
+  probeGL();
+  probeWorkers();
+  bridgePrefixes();
+
+  var blocked = blockers.length > 0 && !forced();
+  window.__wispCompat = {
+    caps: caps,
+    blockers: blockers.slice(),
+    warnings: warnings.slice(),
+    workers: caps.workers,
+    blocked: blocked,
+    explain: explain,
+    details: details,
+    show: show
+  };
+  for (var w = 0; w < warnings.length; w++) {
+    try { console.warn("[wispcraft] compatibility: " + warnings[w]); } catch (e) {}
+  }
+  if (blocked) {
+    try { console.warn("[wispcraft] compatibility: " + blockers.join(" | ")); } catch (e) {}
+    if (document.body) show();
+    else document.addEventListener("DOMContentLoaded", function () { show(); });
+  }
+})();
+/* </wisp-compat> */
+</script>
 <script src="./wispcraft.js"></script>
 <script>
 /* Auto sign-in: open the sign-in panel, then refresh once an account appears. */
@@ -2064,6 +2349,7 @@ UPBR6ugOdR8RA4IaTXIAwRRRDiAoBikHENSElAMISkNKA1Q7FCJ9lVmeklSN0JrSYMBnd9AXqKB4BEI8
 				};
 				window.__eaglerShowShellCrash = function (error) {
 					fatal("shell-crash", error);
+					try { if (window.__wispCompat && window.__wispCompat.explain(error)) return; } catch (e) {}
 					try {
 						var root = document.getElementById("game_frame") || document.body;
 						var panel = document.createElement("div");
@@ -2274,9 +2560,11 @@ UPBR6ugOdR8RA4IaTXIAwRRRDiAoBikHENSElAMISkNKA1Q7FCJ9lVmeklSN0JrSYMBnd9AXqKB4BEI8
 			disableBlobURLs: true,
 			// ?singlethread disables all workers; ?nomesh disables mesh workers.
 			singleThreadMode: true,
-				serverWorker: window.location.search.indexOf("singlethread") < 0,
+				serverWorker: window.location.search.indexOf("singlethread") < 0
+				&& (!window.__wispCompat || window.__wispCompat.workers !== false),
 				meshWorkers: window.location.search.indexOf("singlethread") < 0
-					&& window.location.search.indexOf("nomesh") < 0,
+					&& window.location.search.indexOf("nomesh") < 0
+					&& (!window.__wispCompat || window.__wispCompat.workers !== false),
 				meshWorkerVerify: false,
 				perfDebug: window.__eaglerPerfEnabled,
 				chunkUnloadHardCap: window.__eaglerChunkUnloadHardCap,
@@ -2458,6 +2746,8 @@ var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;le
 </script>
 	<script type="module">
 		(async () => {
+			/* a browser that failed the compatibility gate must not start a 40 MB compile */
+			if (window.__wispCompat && window.__wispCompat.blocked) return;
 			try {
 				/* assets.epk and sounds.epk are served as real files */
 				// Compile once so worker instances can reuse the module.

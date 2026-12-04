@@ -92,7 +92,9 @@ function contract() {
     ["four notes", Object.values(notes).every((re) => re.test(html))],
     ["wisp row shape", html.includes('"eagler-wisp:"') && html.includes('"?target="')],
     ["srv cache", html.includes('"wispcraft_srv_cache"')],
-    ["pick is written before the hand-off", /installRow\(host\)/.test(html) && /location\.replace\(GAME\)/.test(html)],
+    /* the hand-off may carry the compatibility flag, so it is the destination that matters: the
+       game page, reached from the launcher, after the row went in */
+    ["pick is written before the hand-off", /installRow\(host\)/.test(html) && /location\.replace\([^;]*\bGAME\b/.test(html)],
     ["the first directory row is BlocksMC", /name: "BlocksMC", host: "blocksmc\.com"/.test(html)],
     ["launcher and client share one database", !!databaseName(html) && databaseName(html) === databaseName(page)],
     ["play.html carries the srv hook", page.includes("proto.__wispcraftSrv = 1;")],
