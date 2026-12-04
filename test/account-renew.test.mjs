@@ -11,6 +11,7 @@
  *   - `__msRefresh` trades it for a new session, and says whether the refusal means "sign in again"
  *     or "try later";
  *   - a failing account refresh renews and keeps the account instead of deleting it;
+ *   - the settings say whether the saved account can still join, and when its token runs out;
  *   - the device-code poll waits out `slow_down` and explains an expired code.
  *
  * `__msRefresh` is cut out of the bundle between its markers and run in a vm with a scripted token
@@ -106,6 +107,72 @@ test("the device-code poll waits out slow_down and explains what it cannot wait 
   assert.match(js, /'expired_token'===__er/, "an expired code is named");
   assert.match(js, /'authorization_declined'===__er/, "a denial is named");
   assert.match(js, /Microsoft refused the sign-in: /, "everything else carries Microsoft's own reason");
+});
+
+/* ---- the line under the Microsoft Accounts picker ---- */
+const healthAt = js.indexOf("function __healthTokenExp");
+const healthEnd = js.indexOf("function __healthFind");
+if (healthAt < 0 || healthEnd < 0) throw new Error("the account line is not in the bundle");
+const healthSource = js.slice(healthAt, healthEnd);
+
+/* the line reads the clock, so the clock is fixed for the test */
+function health(nowMs) {
+  class FixedDate extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [nowMs]));
+    }
+    static now() {
+      return nowMs;
+    }
+  }
+  const ctx = vm.createContext({ Date: FixedDate, JSON, String, Number, Math, atob });
+  vm.runInContext(healthSource, ctx, { filename: "wispcraft.js#account-health" });
+  return ctx.__healthText;
+}
+
+const jwt = (payload) => `h.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.s`;
+const epoch = (date) => Math.floor(date.getTime() / 1000);
+
+/* the line answers the two questions the picker left open: can it still join, and until when */
+test("an account with a live token says it can join, and when the token ends", () => {
+  const now = new Date("2026-12-04T12:00:00Z");
+  const text = health(now.getTime())({ token: jwt({ exp: epoch(now) + 6 * 3600 }), refresh: "r" });
+  assert.match(text, /^Can join online servers: the token runs out in 6 h \(at /);
+});
+
+test("an account whose token ran out says so, and points at Renew when a renewal is stored", () => {
+  const now = new Date("2026-12-04T12:00:00Z");
+  const withRefresh = health(now.getTime())({ token: jwt({ exp: epoch(now) - 2 * 3600 }), refresh: "r" });
+  assert.match(withRefresh, /^Cannot join online servers: the token ran out 2 h ago \(at /);
+  assert.match(withRefresh, /press Renew/);
+  const without = health(now.getTime())({ token: jwt({ exp: epoch(now) - 2 * 3600 }), refresh: "" });
+  assert.match(without, /add the account again/);
+  assert.doesNotMatch(without, /Renew/, "a Renew button that cannot work must not be promised");
+});
+
+test("a live token without a renewal warns that the account will have to be added again", () => {
+  const now = new Date("2026-12-04T12:00:00Z");
+  const text = health(now.getTime())({ token: jwt({ exp: epoch(now) + 3600 }), refresh: "" });
+  assert.match(text, /^Can join online servers: the token runs out in 1 h \(at /);
+  assert.match(text, /no renewal is stored/);
+});
+
+test("a record with no usable token, or no account, cannot claim to be able to join", () => {
+  const text = health(Date.now());
+  assert.match(text({ token: "not-a-jwt", refresh: "r" }), /no saved Minecraft token/);
+  assert.equal(text(null), "");
+  assert.equal(text(undefined), "");
+});
+
+test("the line sits under the picker, and Renew calls the renewal instead of asking for a code", () => {
+  assert.match(js, /<\/select>\\n\s*<p id="account_health"><\/p>/, "the line is directly under the picker");
+  assert.match(js, /id="renewbutton" disabled>Renew</, "the button exists");
+  const renew = js.slice(js.indexOf("function __healthRenew"), js.indexOf("/* </account-health> */"));
+  assert.match(renew, /window\.wispcraft\.__renewAccount\(__acc\)/, "Renew trades the stored refresh token");
+  assert.doesNotMatch(renew, /HA\(|addbutton|devicecode/, "Renew never starts a device-code sign-in");
+  assert.match(js, /i\.addEventListener\("change",__healthUpdate\)/, "picking an account updates the line");
+  assert.match(js, /localStorage\.wispcraft_last_used_account=fI\.user\.name,__healthUpdate\(\)/, "adding an account updates it too");
+  assert.match(js, /document\.exitFullscreen\(\)\.catch\(\(\)=>\{\}\),__healthUpdate\(\)/, "opening the panel re-reads the clock");
 });
 
 test("the page renews a stale account before it asks for a new code", () => {

@@ -1272,3 +1272,28 @@ the transport failure and the missing token; `test/signin-poll.test.mjs` gained 
 account, so the human approval step and the renewal against a live account were **not** exercised
 here - if a renewal is refused on a real account, `__msRefresh`'s message says which of the two it
 was.
+
+### The settings say what the saved account can still do (2026-12-04)
+
+Under the Microsoft Accounts picker there is now one line, read from the saved JWT's own `exp` with
+no network call, and a **Renew** button beside Add an account and Remove account:
+
+```
+Can join online servers: the token runs out in 6 h (at 19:42).
+Cannot join online servers: the token ran out 2 h ago (at 08:12) - press Renew.
+Can join online servers: the token runs out in 6 h (at 19:42) - no renewal is stored, so add the account again after that.
+```
+
+Renew calls `__renewAccount` on the account the picker shows - it never starts a device code, so a
+player whose token lapsed does not have to retype a code on another device and sign in again. It
+reports progress and failure in the same status line the sign-in uses; a refusal reads *this
+sign-in can no longer be renewed (...) - add the account again for a new code*, and the account
+stays in the list. The line follows the picker, a new sign-in, a removal, every opening of the
+panel, and a fall back to `NONE` (where it goes blank); the button is disabled unless the selected
+record actually carries a refresh token.
+
+Measured on 2026-12-04 in Chromium against the local page with two synthetic records (an expired
+token with a renewal and a live token without one): the three texts above rendered as shown, Renew
+was enabled only for the record with a renewal, the panel refreshed it on each open, and clicking
+Renew sent the stored token to Microsoft, drew Microsoft's refusal in the status line and asked for
+no code. Neither the record nor the token came from a real account.

@@ -142,7 +142,12 @@ test("the panels get a sentence, not the Rust error", () => {
 test("the panels no longer interpolate the transport's error object", () => {
   assert.doesNotMatch(js, /An error occured: \$\{new String\(A\)\.toString\(\)\}/, "the settings panel must not paste the error");
   assert.doesNotMatch(js, /An error occured: <code>\$\{new String\(A\)\.toString\(\)\}<\/code>/, "the sign-in panel must not paste the error");
-  assert.equal((js.match(/window\.wispcraft\.describeError\(__e\)/g) || []).length, 2, "both panels describe it instead");
+  /* the settings panel, the sign-in panel, and the renewal line in the settings */
+  assert.equal(
+    (js.match(/window\.wispcraft\.describeError\(__e\)/g) || []).length,
+    3,
+    "both panels and the renewal line describe it instead"
+  );
 });
 
 test("the server field adopts a relay only after the client could switch to it", () => {
