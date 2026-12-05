@@ -1497,27 +1497,37 @@ const HEALTH_HELPERS = [
   "var __clock=new Date(__exp).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),__rel=__healthSpan(__exp-__now);",
   "if(__exp<=__now)return 'Cannot join online servers: the token ran out '+__rel+' (at '+__clock+')'+(__acc.refresh?' - press Renew.':' - add the account again.');",
   "return 'Can join online servers: the token runs out '+__rel+' (at '+__clock+')'+(__acc.refresh?'.':' - no renewal is stored, so add the account again after that.');}",
-  "function __healthFind(__name){var __l=jI()||[];for(var __i=0;__i<__l.length;__i++)if(__l[__i]&&__l[__i].username===__name)return __l[__i];return null}",
-  "function __healthUpdate(){try{",
-  "var __el=document.querySelector('#account_health');if(!__el)return '';",
-  "var __sel=document.querySelector('#account_select'),__acc=__healthFind(__sel?__sel.value:'');",
-  "var __txt=__healthText(__acc);__el.textContent=__txt;",
-  "var __btn=document.querySelector('#renewbutton');if(__btn)__btn.disabled=!(__acc&&__acc.refresh);",
-  "return __txt}catch(__e){return ''}}",
+  "function __healthFind(__name){return (jI()||[]).find(function(__a){return __a&&__a.username===__name})||null}",
+  "function __healthUpdate(){",
+  "var __sel=document.querySelector('#account_select'),__acc=__healthFind(__sel?__sel.value:''),__el=document.querySelector('#account_health');",
+  "if(__el)__el.textContent=__healthText(__acc);",
+  "var __btn=document.querySelector('#renewbutton');if(__btn)__btn.disabled=!(__acc&&__acc.refresh)}",
   "function __healthRenew(){",
-  "var __sel=document.querySelector('#account_select'),__btn=document.querySelector('#renewbutton'),__st=document.querySelector('#account_status');",
-  "var __acc=__healthFind(__sel?__sel.value:'');",
-  "if(!__acc||!__acc.refresh){if(__st)__st.textContent='This account has no saved renewal - add it again for a new code.';return}",
+  "var __sel=document.querySelector('#account_select'),__acc=__healthFind(__sel?__sel.value:'');",
+  "var __btn=document.querySelector('#renewbutton'),__st=document.querySelector('#account_status');",
+  "if(!__acc||!__acc.refresh)return __healthUpdate();",
   "if(__btn)__btn.disabled=!0;if(__st)__st.textContent='Renewing the saved sign-in...';",
   "return window.wispcraft.__renewAccount(__acc).then(function(__r){",
   "try{fI.msToken=__r.ms,fI.yggToken=__r.token,fI.user=__r.user,localStorage.wispcraft_last_used_account=__r.user.name}catch(__e){}",
-  "if(__st)__st.textContent='Renewed - this account can join online servers again.';__healthUpdate();",
-  "setTimeout(function(){try{if(__st&&/^Renewed/.test(__st.textContent))__st.textContent=''}catch(__e){}},6e3)",
-  "},function(__e){if(__st)__st.textContent='Could not renew: '+String((window.wispcraft.describeError&&window.wispcraft.describeError(__e))||(__e&&__e.message)||__e);__healthUpdate()})}",
+  "if(__st)__st.textContent='';__healthUpdate()",
+  "},function(__e){",
+  "if(__st)__st.textContent='Could not renew: '+window.wispcraft.describeError(__e);__healthUpdate()})}",
   "/* </account-health> */",
 ].join("");
-if (js.includes("__healthRenew")) {
-  lines.push("[ok]   the settings say whether the account can join, and Renew trades the stored token");
+/* the block is compared whole, so a changed sentence or a helper left behind is rewritten instead of
+   being reported as present because one of its names still appears in the bundle */
+const HEALTH_CLOSE = "/* </account-health> */";
+const healthAt = js.indexOf("/* <account-health> */");
+const healthEnd = healthAt < 0 ? -1 : js.indexOf(HEALTH_CLOSE, healthAt);
+if (healthAt >= 0 && healthEnd >= 0) {
+  const end = healthEnd + HEALTH_CLOSE.length;
+  if (js.slice(healthAt, end) === HEALTH_HELPERS) {
+    lines.push("[ok]   the settings say whether the account can join, and Renew trades the stored token");
+  } else {
+    js = js.slice(0, healthAt) + HEALTH_HELPERS + js.slice(end);
+    changed++;
+    lines.push("[fix]  the account line is the one shape this patch writes");
+  }
 } else if (!js.includes(RENEW_ANCHOR)) {
   lines.push("[skip] the account line: the panel sentence was not in the expected shape");
 } else {
@@ -1543,7 +1553,9 @@ const HEALTH_MARKUP = [
       '<button class="button" id="removebutton" disabled>Remove account</button>',
   ],
 ];
-/* and the wiring: the line follows the picker, the add, the remove and every open of the panel */
+/* and the wiring: the line follows the picker, a new sign-in, a removal, a fall back to NONE, and
+   every opening of the panel - `pI` builds the panel too, so the one-time build inside `nI` needs
+   nothing of its own */
 const HEALTH_WIRING = [
   [
     "o.onclick=h,w.onclick=async()=>{",
@@ -1555,22 +1567,15 @@ const HEALTH_WIRING = [
     'G.innerHTML="",i.value=fI.user.name,w.disabled=!1,localStorage.wispcraft_last_used_account=fI.user.name,__healthUpdate()',
   ],
   [
-    "localStorage.seen_about||(Q.click(),localStorage.seen_about=1)}",
-    "localStorage.seen_about||(Q.click(),localStorage.seen_about=1),__healthUpdate()}",
-  ],
-  [
     "document.exitFullscreen().catch(()=>{})}",
     "document.exitFullscreen().catch(()=>{}),__healthUpdate()}",
   ],
   /* a picker that falls back to "no account" (NONE, or a selection that could not be renewed) has no
-     account to describe, so the line has to follow it there instead of keeping the old account's */
+     account to describe: the early return and the failed selection both write the same statement, so
+     one replacement covers both */
   [
-    'if("no-account"===i.value)return fI.user=null,fI.yggToken="",localStorage.wispcraft_last_used_account="no-account",void(o.disabled=!0)',
-    'if("no-account"===i.value)return fI.user=null,fI.yggToken="",localStorage.wispcraft_last_used_account="no-account",o.disabled=!0,__healthUpdate(),void 0',
-  ],
-  [
-    'i.value="no-account",fI.user=null,fI.yggToken="",localStorage.wispcraft_last_used_account="no-account",o.disabled=!0}',
-    'i.value="no-account",fI.user=null,fI.yggToken="",localStorage.wispcraft_last_used_account="no-account",o.disabled=!0,__healthUpdate()}',
+    'localStorage.wispcraft_last_used_account="no-account"',
+    'localStorage.wispcraft_last_used_account="no-account",__healthUpdate()',
   ],
 ];
 for (const [label, pairs] of [
@@ -1584,7 +1589,7 @@ for (const [label, pairs] of [
   } else if (!usable) {
     lines.push("[skip] the account line: the settings markup was not in the expected shape");
   } else {
-    for (const [old, next] of pairs) if (!js.includes(next)) js = js.replace(old, next);
+    for (const [old, next] of pairs) if (!js.includes(next)) js = js.split(old).join(next);
     changed++;
     lines.push("[fix]  " + label);
   }

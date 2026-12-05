@@ -1285,12 +1285,13 @@ Can join online servers: the token runs out in 6 h (at 19:42) - no renewal is st
 ```
 
 Renew calls `__renewAccount` on the account the picker shows - it never starts a device code, so a
-player whose token lapsed does not have to retype a code on another device and sign in again. It
-reports progress and failure in the same status line the sign-in uses; a refusal reads *this
-sign-in can no longer be renewed (...) - add the account again for a new code*, and the account
-stays in the list. The line follows the picker, a new sign-in, a removal, every opening of the
-panel, and a fall back to `NONE` (where it goes blank); the button is disabled unless the selected
-record actually carries a refresh token.
+player whose token lapsed does not have to retype a code on another device and sign in again. While
+it works it says *Renewing the saved sign-in...* in the same status line the sign-in uses, and clears
+that line when it is done - the account line above is the confirmation. A failure stays there as
+*Could not renew: ...*, a refusal reading *this sign-in can no longer be renewed (...) - add the
+account again for a new code*, and the account stays in the list. The line follows the picker, a new
+sign-in, a removal, every opening of the panel, and a fall back to `NONE` (where it goes blank); the
+button is disabled unless the selected record actually carries a refresh token.
 
 Measured on 2026-12-04 in Chromium against the local page with two synthetic records (an expired
 token with a renewal and a live token without one): the three texts above rendered as shown, Renew
