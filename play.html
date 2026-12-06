@@ -1,6 +1,17 @@
 <!DOCTYPE html>
 <html style="width:100%;height:100%;background-color:black;">
 <head>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<style>
+  /* A phone hands the client the whole window, so the page under it must not pan, bounce-back
+     or zoom on a drag: a pull-to-refresh in the middle of a fight reloads the world. touch-action
+     is taken off the game surface only - the compatibility panel and the settings UI sit above it
+     and scroll with a finger. viewport-fit=cover keeps the game out from under a notch. */
+  html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+  #game_frame, #game_frame canvas { touch-action: none; }
+  #wisp_compat_panel { touch-action: auto; -webkit-user-select: text; user-select: text; }
+</style>
 <script>
 /* <wisp-compat> */
 /* What this browser can do, decided before any of the client is compiled.
@@ -148,6 +159,24 @@
     } catch (e) {}
   }
 
+  /* The client keeps worlds and settings in IndexedDB databases. A browser that blocks it - some
+     private modes, a frame with third-party storage blocked - boots and then loses the world it was
+     playing, which reads as "the client ate my world". The open itself is the test: where the
+     feature is off, calling it throws here, which is what this catches. */
+  function probeIndexedDB() {
+    caps.indexedDB = false;
+    try {
+      var idb = window.indexedDB;
+      if (idb && typeof idb.open === "function") {
+        var request = idb.open("__wisp_probe", 1);
+        if (request) caps.indexedDB = true;
+      }
+    } catch (e) { caps.indexedDB = false; }
+    if (!caps.indexedDB) {
+      warnings.push("This browser will not let the page open its own database (IndexedDB), which is where the client keeps worlds. The game starts, but a world played here is gone when the page is reloaded - allowing site data, or leaving private browsing, fixes it.");
+    }
+  }
+
   function forced() {
     try { if (/[?&]compat=force\b/.test(String(location.search))) return true; } catch (e) {}
     try { return sessionStorage.getItem(FORCE) === "1"; } catch (e) { return false; }
@@ -159,7 +188,8 @@
       "Page: " + (location.href || "?"),
       "WebAssembly: " + (caps.wasm ? "yes" : "no") + ", GC: " + (caps.wasmGC ? "yes" : "no"),
       "WebGL 2: " + (caps.webgl2 ? "yes" : "no") + (caps.renderer ? " (" + caps.renderer + ")" : ""),
-      "Workers: " + (caps.workers ? "yes" : "no") + ", storage: " + (caps.localStorage ? "yes" : "no"),
+      "Workers: " + (caps.workers ? "yes" : "no") + ", storage: " + (caps.localStorage ? "yes" : "no")
+        + ", IndexedDB: " + (caps.indexedDB ? "yes" : "no"),
       "Blockers: " + (blockers.length ? blockers.join(" | ") : "none"),
       "Warnings: " + (warnings.length ? warnings.join(" | ") : "none")
     ].join("\n");
@@ -259,6 +289,7 @@
   }
 
   installStorage();
+  probeIndexedDB();
   probeWasm();
   probeGL();
   probeWorkers();

@@ -120,6 +120,29 @@ game did not grow. The order in `LIST` is the rotation's fallback order, not a r
 a pool the head of the list is what the first wave tests, so the relays that measured fastest stay
 near the top.
 
+### A relay that will not serve port 80 is still a relay (2026-12-06)
+
+`probeTraffic` asks for `example.com:80`, which is not what the client uses a relay for. Measured
+2026-12-06, three entries in `LIST` greet the socket and then CLOSE that stream - `us-east.wisp.q13x.com`,
+`speedster.heavengtwashere.workers.dev` and `wisp.anjomous.workers.dev` - so the launcher labelled
+them "cannot proxy" and never chose them, while the public WispScope sweep has all three answering a
+Minecraft status on 25565.
+
+`probe()` now starts a second traffic test when the HTTP one is refused, and only then - a relay that
+answers costs nothing extra. `probeMinecraft` opens a stream to `mc.hypixel.net:25565`, sends the 1.8
+handshake and the status request byte by byte (the page has no buffer helpers), and passes only when
+the status JSON comes back. Such a relay is reported with `via: "minecraft"`, keeps the same
+sign-in preference, and is used like any other. The fallback starts with the traffic retry rather
+than after it, so a launch still opens at most 16 sockets and a failing relay at most one more.
+
+What was measured: it does **not** currently revive those three. A browser run of
+`WispRelays.probe()` - a WebSocket with an Origin, unlike `tools/probe-relay.mjs` - still gets an
+immediate CLOSE from all three, and so does a raw `mc.hypixel.net:25565` stream: they refuse this
+network's egress on every port, not port 80 specifically. The fallback is kept because the class it
+covers is real (a relay that proxies 25565 only is useless to a browser and perfect for this
+client), and `test/relays-signin.test.mjs` drives it: refused HTTP plus a status reply is usable,
+neither is not, a reply that is not JSON is not, and the handshake names the host and port 25565.
+
 ### The probe runs 8 relays at a time (2026-12-04)
 
 A 53-entry list turned the pre-flight into a burst: one probe per relay, each opening a traffic and a
@@ -1189,6 +1212,7 @@ questions once, before anything is compiled.
 | workers | a 17-byte blob worker, started and terminated | warning + one-thread fallback |
 | storage | `setItem`/`getItem`/`removeItem` on `localStorage` - the write is the test, because private modes and blocked third-party storage hand back an object that reads and throws on write | warning + in-memory fallback |
 | renderer | `WEBGL_debug_renderer_info` | warning when it says SwiftShader/llvmpipe |
+| IndexedDB | `indexedDB.open("__wisp_probe", 1)` - opening is the test, because where the feature is off the call itself throws | warning that worlds will not survive a reload |
 
 A blocker draws a panel that names the requirement and what fixes it, and the shell module returns
 before compiling. A browser the check gets wrong is not stuck: **Try anyway** reloads with
@@ -1210,6 +1234,18 @@ the same decision.
   is too old" with the advice and a copyable report, and any other crash keeps the existing screen.
 - **Every warning is copyable** - the panel's **Copy these details** writes the user agent, the
   probe results and both lists, which is what a report needs.
+
+### Phones and tablets (2026-12-06)
+
+`play.html` carried no viewport at all, so a phone laid the client out at a desktop width and the
+page under the canvas could pan, bounce and zoom - a pull-to-refresh during a fight reloads the
+world. The page now names `width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no,
+viewport-fit=cover` (the notch does not sit over the game), turns `overscroll-behavior` off on
+`html, body`, and takes `touch-action` off the game surface only: the compatibility panel and the
+settings UI above it keep `touch-action: auto`, so they still scroll with a finger. The gate also
+probes IndexedDB now, because that is where the client keeps worlds: a browser that blocks it can
+still play, and is told the world will be gone on reload instead of finding out afterwards.
+`test/compat.test.mjs` holds the viewport, the rules and the probe.
 
 ### What this cannot do
 

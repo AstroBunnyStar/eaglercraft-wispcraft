@@ -414,6 +414,86 @@ window.WispRelays = (function () {
     });
   }
 
+  /* Some relays refuse the plain-HTTP test's target - example.com:80 - and carry Minecraft traffic
+     perfectly. Measured 2026-12-06: us-east.wisp.q13x.com, speedster.heavengtwashere.workers.dev and
+     wisp.anjomous.workers.dev greet the socket and then CLOSE the stream to example.com:80, while the
+     WispScope sweep finds all three answering a status ping on 25565. For this client that is the
+     only traffic that matters, so a refused traffic test asks the same relay for a Minecraft status
+     and passes on the JSON. Without it those relays were labelled "cannot proxy" and never chosen. */
+  var MC_HOST = "mc.hypixel.net", MC_PORT = 25565;
+
+  /* the status handshake, hand-encoded because the page has no buffer helpers: varint length,
+     packet id 0, protocol 47 (1.8), the host as a length-prefixed string, the port big-endian, next
+     state 1, then the one-byte status request */
+  function varint(value) {
+    var out = [];
+    value = value >>> 0;
+    do {
+      var byte = value & 0x7f;
+      value = value >>> 7;
+      if (value) byte |= 0x80;
+      out.push(byte);
+    } while (value);
+    return out;
+  }
+
+  function stringBytes(text) {
+    var bytes = [];
+    for (var i = 0; i < text.length; i++) bytes.push(text.charCodeAt(i) & 255);
+    return varint(bytes.length).concat(bytes);
+  }
+
+  function statusRequest() {
+    var body = [0x00].concat(varint(47), stringBytes(MC_HOST), [MC_PORT >> 8, MC_PORT & 255], [0x01]);
+    return varint(body.length).concat(body, [0x01, 0x00]);
+  }
+
+  /* Resolves ok:true only when the relay returned the start of the status JSON. A CLOSE, a timeout or
+     an answer that is not that JSON is a failure, so a relay that refuses the stream cannot pass. */
+  function probeMinecraft(url, timeout) {
+    var target = normalize(url);
+    return new Promise(function (resolve) {
+      if (!target) return resolve({ url: String(url), ok: false, ms: 0 });
+      var started = Date.now(), done = false, ws = null, timer = null, sent = false;
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        try { if (ws && ws.readyState === 1) ws.close(); } catch (e) {}
+        resolve({ url: target, ok: ok, ms: Date.now() - started });
+      }
+      timer = setTimeout(function () { finish(false); }, timeout || 3500);
+      try { ws = new WebSocket(target); } catch (e) { finish(false); return; }
+      ws.binaryType = "arraybuffer";
+      ws.onopen = function () { if (done) { try { ws.close(); } catch (e) {} } };
+      ws.onmessage = function (ev) {
+        var d = new Uint8Array(ev.data);
+        if (d[0] === DATA) {
+          /* the JSON object sits after the packet framing, so one '{' in the payload is the verdict */
+          for (var i = 5; i < d.length; i++) if (d[i] === 0x7b) return finish(true);
+          return;
+        }
+        if (d[0] === CLOSE) { finish(false); return; }
+        if (d[0] !== CONTINUE || sent) return;
+        sent = true;
+        var host = new Uint8Array(MC_HOST.length);
+        for (var j = 0; j < MC_HOST.length; j++) host[j] = MC_HOST.charCodeAt(j);
+        var connect = new Uint8Array(8 + host.length);
+        connect[0] = 0x01; connect[1] = 1;
+        connect[5] = 0x01;
+        connect[6] = MC_PORT & 255; connect[7] = (MC_PORT >> 8) & 255;
+        connect.set(host, 8);
+        var payload = statusRequest();
+        var data = new Uint8Array(5 + payload.length);
+        data[0] = DATA; data[1] = 1;
+        data.set(payload, 5);
+        try { ws.send(connect); ws.send(data); } catch (e) { finish(false); }
+      };
+      ws.onerror = function () { finish(false); };
+      ws.onclose = function () { finish(false); };
+    });
+  }
+
   /* A relay is usable when it carries traffic; it is *preferable* when it can also complete the
      sign-in handshake, because a relay that passes only the first test strands anyone who is not
      already signed in. `signin` reports the second test and never downgrades `ok`.
@@ -442,11 +522,28 @@ window.WispRelays = (function () {
            the same relays dropped in and out of "cannot proxy" while their neighbours stayed
            steady, so a single timeout says nothing about the relay. */
         var again = t.ok ? Promise.resolve(null) : probeTraffic(target, TRAFFIC_RETRY_MS);
+        /* a refused HTTP stream says nothing about Minecraft traffic, so the fallback starts with
+           the retry rather than after it - the two run together and only a relay that answers
+           neither is unusable */
+        var mc = t.ok ? null : probeMinecraft(target, budget);
         again.then(function (retry) {
           var carried = !!t.ok || !!(retry && retry.ok);
           var ms = t.ok ? t.ms : (retry && retry.ok ? retry.ms : t.ms);
           signin.then(function (s) {
-            if (!carried) return resolve({ url: target, ok: false, ms: t.ms, signin: false, signinMs: s.ms });
+            if (!carried) {
+              if (!mc) return resolve({ url: target, ok: false, ms: t.ms, signin: false, signinMs: s.ms });
+              mc.then(function (m) {
+                if (!m.ok) return resolve({ url: target, ok: false, ms: t.ms, signin: false, signinMs: s.ms });
+                /* the handshake test asks for port 443, which a 25565-only relay also greets, so
+                   the preference between the two tests is the same one the HTTP path applies */
+                var pass = function (handshake) {
+                  resolve({ url: target, ok: true, ms: m.ms, signin: !!handshake.ok, signinMs: handshake.ms, via: "minecraft" });
+                };
+                if (s.ok) return pass(s);
+                probeSignIn(target, SIGNIN_RETRY_MS).then(pass);
+              });
+              return;
+            }
             if (s.ok) return resolve({ url: target, ok: true, ms: ms, signin: true, signinMs: s.ms });
             probeSignIn(target, SIGNIN_RETRY_MS).then(function (handshake) {
               resolve({ url: target, ok: true, ms: ms, signin: !!handshake.ok, signinMs: handshake.ms });
@@ -548,6 +645,7 @@ window.WispRelays = (function () {
      has to name a next one even when no probe answers; the order here is that fallback order. */
   return { DEFAULT: DEFAULT, LIST: LIST, host: host, stored: stored, current: current,
            set: set, clear: clear, probe: probe, probeSignIn: probeSignIn,
+           probeMinecraft: probeMinecraft, mcHost: MC_HOST, mcPort: MC_PORT, mcStatus: statusRequest,
            probeAll: probeAll, probeBest: probeBest, probeLimit: PROBE_LIMIT, signinHost: SIGNIN_HOST,
            signinHello: helloBytes, tlsVerdict: tlsVerdict };
 })();
