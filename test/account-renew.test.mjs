@@ -175,6 +175,94 @@ test("the line sits under the picker, and Renew calls the renewal instead of ask
   assert.match(js, /document\.exitFullscreen\(\)\.catch\(\(\)=>\{\}\),__healthUpdate\(\)/, "opening the panel re-reads the clock");
 });
 
+/* ---- Renew squeezes the stored token, and the line above it is the confirmation ---- */
+const blockAt = js.indexOf("function __healthTokenExp");
+const blockEnd = js.indexOf("/* </account-health> */");
+if (blockAt < 0 || blockEnd < 0) throw new Error("the account block is not in the bundle");
+const blockSource = js.slice(blockAt, blockEnd);
+
+/* the whole block in a vm: a fake picker, a fake panel and a renewal that writes back the way
+   `__renewAccount` does. Nothing here touches a real account, a token or the account store. */
+function panel({ accounts, selected, grant, nowMs }) {
+  class FixedDate extends Date {
+    constructor(...args) {
+      super(...(args.length ? args : [nowMs]));
+    }
+    static now() {
+      return nowMs;
+    }
+  }
+  const elements = {
+    "#account_select": { value: selected },
+    "#account_health": { textContent: "" },
+    "#renewbutton": { disabled: false },
+    "#account_status": { textContent: "" },
+  };
+  const store = { accounts, last: selected };
+  const renewals = [];
+  const ctx = vm.createContext({
+    Date: FixedDate,
+    JSON,
+    String,
+    Number,
+    Math,
+    atob,
+    document: { querySelector: (selector) => elements[selector] || null },
+    window: {
+      wispcraft: {
+        __renewAccount: (account) => {
+          renewals.push(account);
+          account.ms = grant.ms;
+          account.token = grant.token;
+          return Promise.resolve(grant);
+        },
+        describeError: (error) => String((error && error.message) || error),
+      },
+    },
+    fI: {},
+    localStorage: {
+      get wispcraft_last_used_account() {
+        return store.last;
+      },
+      set wispcraft_last_used_account(value) {
+        store.last = value;
+      },
+    },
+  });
+  ctx.jI = () => store.accounts;
+  vm.runInContext(blockSource, ctx, { filename: "wispcraft.js#account-health" });
+  return { ctx, elements, store, renewals };
+}
+
+test("Renew trades the stored token, clears its working line and leaves the line saying it can join", async () => {
+  const now = new Date("2026-12-04T12:00:00Z");
+  const record = { username: "Alpha", token: jwt({ exp: epoch(now) - 3600 }), refresh: "r", ms: "old-ms" };
+  const fresh = jwt({ exp: epoch(now) + 6 * 3600 });
+  const { ctx, elements, store, renewals } = panel({
+    accounts: [record],
+    selected: "Alpha",
+    grant: { ms: "new-ms", token: fresh, user: { name: "Alpha" } },
+    nowMs: now.getTime(),
+  });
+  const done = ctx.__healthRenew();
+  assert.equal(elements["#renewbutton"].disabled, true, "the button is off while the renewal runs");
+  assert.equal(elements["#account_status"].textContent, "Renewing the saved sign-in...", "the panel says it is working");
+  await done;
+  assert.equal(elements["#account_status"].textContent, "", "the working line is cleared, not replaced by a status");
+  assert.match(
+    elements["#account_health"].textContent,
+    /^Can join online servers: the token runs out in 6 h \(at /,
+    "the line above is the confirmation that the renewed token works"
+  );
+  assert.equal(elements["#renewbutton"].disabled, false, "a renewal is still stored, so Renew stays usable");
+  assert.equal(renewals.length, 1, "one renewal, not a device-code sign-in");
+  assert.equal(renewals[0], record, "Renew uses the record the picker shows");
+  assert.equal(ctx.fI.msToken, "new-ms", "the live session takes the renewed Microsoft token");
+  assert.equal(ctx.fI.yggToken, fresh, "and the renewed Minecraft token");
+  assert.equal(ctx.fI.user.name, "Alpha");
+  assert.equal(store.last, "Alpha", "the renewed account stays the picker's choice for the next boot");
+});
+
 test("the page renews a stale account before it asks for a new code", () => {
   assert.match(page, /function renewStale\(\)/, "the page has the renewal");
   assert.match(page, /var renewing = signedIn\(\) \? null : renewStale\(\);/, "it runs only when nothing is usable");
