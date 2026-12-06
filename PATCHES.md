@@ -398,6 +398,53 @@ the same case as Hypixel and CubeCraft, which carry that note already.
 `tools/walk-picker.mjs --check` still holds the contract these rows live in (the first row is
 BlocksMC, every row carries a name, host and note), and nothing in the picker changed.
 
+### Each row says whether it answers (2026-12-06)
+
+A note is written once and cannot tell a server that moved from one that is down today, or a relay
+that is refusing it this afternoon from one that is not. Every row in `?servers=1` now carries a
+state of its own, measured when the picker opens: a 1.8 status handshake sent to that row through
+the relay this launch will use, one handshake per row, in order.
+
+- **One request per row, sequential.** A handshake is two small frames, but seven sockets at once
+  would cost the relay more than the answers are worth, so the rows are asked one after another with
+  a 120 ms gap. Each row's socket is opened once and closed on the answer; there is no retry, because
+  the row reports what happened, it does not judge the relay.
+- **The row's own address.** The SRV record is resolved first (the same cached DoH lookup the launch
+  uses), so `originrealms.com` is asked as `play.originrealms.com:25565` - the address a player would
+  reach - rather than as the bare apex the relay cannot dial.
+- **What the chip says.** `answers · 1,223 online · 377 ms` for a reply with protocol 47;
+  `answered, not 1.8` when the relay carried a status but the server named another protocol (the
+  number and version name are in the tooltip), and `no answer` for a closed stream or a timeout. A
+  reply that will not parse - one live server puts a raw control character in its MOTD - still counts
+  as an answer and shows its latency, because the relay did carry it.
+
+The code is the same handshake the relay fallback already sends, generalised: `statusRequestFor(host,
+port)` and `probeServer(url, host, port, timeout)` in the relay module, with `readStatus()` matching
+braces outside strings so a reply split across DATA frames is waited out instead of misread.
+`probeMinecraft()` is now a two-line wrapper over `probeServer`.
+
+One run of the shipped page (`?servers=1`, Chrome, through the stored relay
+`wss://7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net/wisp/`):
+
+| row | chip |
+| --- | --- |
+| BlocksMC | answers · 410 online · 1155 ms |
+| Minemen Club | answers · 4,178 online · 566 ms |
+| Hypixel | answers · 30,400 online · 596 ms |
+| CubeCraft | answered, not 1.8 (protocol 340) |
+| 2b2t | answers · 1,223 online · 813 ms |
+| Origin Realms | answers · 151 online · 433 ms |
+| ManaCube | answers · 1,216 online · 900 ms |
+
+Nine sockets were opened for that page load: two are the launcher's own pre-flight (traffic and
+sign-in on one relay), seven are one per row. CubeCraft is the one row that answers without speaking
+1.8 - its status names protocol 340, so the chip says so instead of claiming the row works.
+
+`test/relays-signin.test.mjs` holds the probe to its shape: the CONNECT carries the row's own host
+and port, the handshake is packet id 0 / protocol 47 with that address, one CONNECT and one
+handshake are sent (no second request), a reply split over two DATA frames is read once it is whole,
+an unparseable reply still counts as an answer, and a relay that closes the stream reports none.
+
 ## The picked server as a row (`index.html`, `servers.dat`)
 
 Three ways to hand the client a Java server were measured on a local build, and only the third joins:

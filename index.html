@@ -31,6 +31,12 @@
   .row .name{color:#cfe3c6;font-size:.78rem}
   .row .note{color:#5d6d57;font-size:.68rem}
   .row .ip{color:#7fe04a;font-size:.7rem}
+  .row .live{color:#5d6d57;font-size:.66rem;text-align:right;white-space:nowrap}
+  .row .live.up{color:#7fe04a}
+  .row .live.down{color:#8a5a4f}
+  /* a phone cannot hold the address, the state and two buttons on one line: the state drops below
+     them rather than squeezing the name out */
+  @media (max-width:560px){ .row{flex-wrap:wrap} .row .live{order:4;flex-basis:100%;text-align:left} }
   .foot{display:flex;align-items:center;justify-content:space-between;gap:8px;
     margin:10px 0 0;font-size:.7rem;color:#5d6d57}
   .foot .say{min-height:1em;flex:1;text-align:left}
@@ -443,24 +449,50 @@ window.WispRelays = (function () {
     return varint(bytes.length).concat(bytes);
   }
 
-  function statusRequest() {
-    var body = [0x00].concat(varint(47), stringBytes(MC_HOST), [MC_PORT >> 8, MC_PORT & 255], [0x01]);
+  /* The same handshake for any address: the picker asks every directory row for its status, and a
+     row's address is its own host (or the SRV target it resolves to), not the relay test's host. */
+  function statusRequestFor(host, port) {
+    var body = [0x00].concat(varint(47), stringBytes(host), [(port >> 8) & 255, port & 255], [0x01]);
     return varint(body.length).concat(body, [0x01, 0x00]);
   }
 
-  /* Resolves ok:true only when the relay returned the start of the status JSON. A CLOSE, a timeout or
-     an answer that is not that JSON is a failure, so a relay that refuses the stream cannot pass. */
-  function probeMinecraft(url, timeout) {
+  function statusRequest() { return statusRequestFor(MC_HOST, MC_PORT); }
+
+  /* Finds the status object in a reply, whatever framing surrounds it: braces are matched outside
+     strings, so a split frame is waited out rather than misread.
+     undefined - the object is still incomplete; {} - it arrived but will not parse (a few servers put
+     raw control characters in the MOTD, and that is still an answer); the object when it parses. */
+  function readStatus(text) {
+    var start = text.indexOf("{");
+    if (start < 0) return undefined;
+    var depth = 0, inString = false, escaped = false, end = -1;
+    for (var i = start; i < text.length && end < 0; i++) {
+      var ch = text.charAt(i);
+      if (escaped) { escaped = false; continue; }
+      if (ch === "\\") { if (inString) escaped = true; continue; }
+      if (ch === '"') { inString = !inString; continue; }
+      if (inString) continue;
+      if (ch === "{") depth++;
+      else if (ch === "}" && --depth === 0) end = i + 1;
+    }
+    if (end < 0) return undefined;
+    try { return JSON.parse(text.slice(start, end)); } catch (e) { return {}; }
+  }
+
+  /* One status handshake through one relay, for any address, resolving with the reply when there is
+     one: ok only when the relay carried a status object back, and status carries version, protocol
+     and players when the JSON parsed. The picker runs one of these per directory row, in order. */
+  function probeServer(url, host, port, timeout) {
     var target = normalize(url);
     return new Promise(function (resolve) {
-      if (!target) return resolve({ url: String(url), ok: false, ms: 0 });
-      var started = Date.now(), done = false, ws = null, timer = null, sent = false;
-      function finish(ok) {
+      if (!target) return resolve({ url: String(url), host: host, port: port, ok: false, ms: 0, status: null });
+      var started = Date.now(), done = false, ws = null, timer = null, sent = false, text = "";
+      function finish(ok, status) {
         if (done) return;
         done = true;
         if (timer) clearTimeout(timer);
         try { if (ws && ws.readyState === 1) ws.close(); } catch (e) {}
-        resolve({ url: target, ok: ok, ms: Date.now() - started });
+        resolve({ url: target, host: host, port: port, ok: ok, ms: Date.now() - started, status: status || null });
       }
       timer = setTimeout(function () { finish(false); }, timeout || 3500);
       try { ws = new WebSocket(target); } catch (e) { finish(false); return; }
@@ -469,21 +501,21 @@ window.WispRelays = (function () {
       ws.onmessage = function (ev) {
         var d = new Uint8Array(ev.data);
         if (d[0] === DATA) {
-          /* the JSON object sits after the packet framing, so one '{' in the payload is the verdict */
-          for (var i = 5; i < d.length; i++) if (d[i] === 0x7b) return finish(true);
+          for (var i = 5; i < d.length; i++) text += String.fromCharCode(d[i]);
+          var answer = readStatus(text);
+          if (answer) finish(true, answer);
           return;
         }
         if (d[0] === CLOSE) { finish(false); return; }
         if (d[0] !== CONTINUE || sent) return;
         sent = true;
-        var host = new Uint8Array(MC_HOST.length);
-        for (var j = 0; j < MC_HOST.length; j++) host[j] = MC_HOST.charCodeAt(j);
-        var connect = new Uint8Array(8 + host.length);
+        var name = String(host).slice(0, 255);
+        var connect = new Uint8Array(8 + name.length);
         connect[0] = 0x01; connect[1] = 1;
         connect[5] = 0x01;
-        connect[6] = MC_PORT & 255; connect[7] = (MC_PORT >> 8) & 255;
-        connect.set(host, 8);
-        var payload = statusRequest();
+        connect[6] = port & 255; connect[7] = (port >> 8) & 255;
+        for (var j = 0; j < name.length; j++) connect[8 + j] = name.charCodeAt(j);
+        var payload = statusRequestFor(host, port);
         var data = new Uint8Array(5 + payload.length);
         data[0] = DATA; data[1] = 1;
         data.set(payload, 5);
@@ -491,6 +523,14 @@ window.WispRelays = (function () {
       };
       ws.onerror = function () { finish(false); };
       ws.onclose = function () { finish(false); };
+    });
+  }
+
+  /* The relay fallback only needs to know that the client's own server answered, so it reports the
+     verdict and not the reply. */
+  function probeMinecraft(url, timeout) {
+    return probeServer(url, MC_HOST, MC_PORT, timeout).then(function (r) {
+      return { url: r.url, ok: r.ok, ms: r.ms };
     });
   }
 
@@ -645,7 +685,8 @@ window.WispRelays = (function () {
      has to name a next one even when no probe answers; the order here is that fallback order. */
   return { DEFAULT: DEFAULT, LIST: LIST, host: host, stored: stored, current: current,
            set: set, clear: clear, probe: probe, probeSignIn: probeSignIn,
-           probeMinecraft: probeMinecraft, mcHost: MC_HOST, mcPort: MC_PORT, mcStatus: statusRequest,
+           probeMinecraft: probeMinecraft, probeServer: probeServer,
+           mcHost: MC_HOST, mcPort: MC_PORT, mcStatus: statusRequest,
            probeAll: probeAll, probeBest: probeBest, probeLimit: PROBE_LIMIT, signinHost: SIGNIN_HOST,
            signinHello: helloBytes, tlsVerdict: tlsVerdict };
 })();
@@ -1138,6 +1179,7 @@ window.WispRelays = (function () {
     if (plain) plain.onclick = function () { hold = false; picked = null; pin(""); go(); };
 
     if (list && list.appendChild) {
+      var slots = [];
       SERVERS.forEach(function (server) {
         var row = document.createElement("div");
         row.className = "row";
@@ -1157,6 +1199,12 @@ window.WispRelays = (function () {
         who.appendChild(ip);
         who.appendChild(about);
 
+        /* filled in by liveCheck below: the note says what the server is, this says whether it is
+           answering through the relay in use right now */
+        var state = document.createElement("div");
+        state.className = "live";
+        state.textContent = "checking\u2026";
+
         var play = document.createElement("button");
         play.type = "button";
         play.textContent = "Play";
@@ -1168,11 +1216,73 @@ window.WispRelays = (function () {
         copy.onclick = function () { copyText(server.host, copy, hintNote); };
 
         row.appendChild(who);
+        row.appendChild(state);
         row.appendChild(copy);
         row.appendChild(play);
         list.appendChild(row);
+        slots.push(state);
       });
     }
+
+    /* Each row says whether it answers, now, through the relay this launch will use. One status
+       handshake per row, in order: the notes are written once and cannot tell a server that moved
+       from one that is down, or a relay that is refusing it today, and seven sockets at once would
+       cost the relay more than the answers are worth. */
+    function liveCheck() {
+      if (!R || !R.probeServer || !R.current()) return;
+      var relay = R.current(), at = 0;
+      function split(address) {
+        var colon = String(address).lastIndexOf(":");
+        if (colon < 1) return { host: String(address), port: 25565 };
+        return { host: String(address).slice(0, colon), port: parseInt(String(address).slice(colon + 1), 10) || 25565 };
+      }
+      function report(slot, answer) {
+        if (!slot) return;
+        var ok = !!(answer && answer.ok), status = (answer && answer.status) || null;
+        var version = (status && status.version) || {}, players = (status && status.players) || {};
+        var text, title;
+        if (!ok) {
+          text = "no answer";
+          title = "no status through " + relay;
+        } else if (version.protocol && version.protocol !== 47) {
+          /* the row answers, but to a client that is not this one: the reply names another version,
+             and Eaglercraft speaks 47 */
+          text = "answered, not 1.8";
+          title = "answered a status for protocol " + version.protocol +
+            (version.name ? " (" + version.name + ")" : "") + " through " + relay;
+        } else {
+          text = "answers";
+          if (typeof players.online === "number") {
+            text += " \u00b7 " + String(players.online).replace(/\B(?=(\d{3})+(?!\d))/g, ",") + " online";
+          }
+          text += " \u00b7 " + (answer.ms || 0) + " ms";
+          title = "answered a 1.8 status through " + relay;
+        }
+        slot.textContent = text;
+        slot.className = "live " + (ok ? "up" : "down");
+        slot.title = title;
+      }
+      function step() {
+        if (at >= SERVERS.length || leaving) return;
+        var server = SERVERS[at], slot = slots[at];
+        at++;
+        resolveSrv(server.host).catch(function () { return undefined; }).then(function (resolved) {
+          var target = split(resolved || server.host);
+          return R.probeServer(relay, target.host, target.port, 4000);
+        }).then(function (answer) {
+          if (leaving) return;
+          report(slot, answer);
+          setTimeout(step, 120);
+        }, function () {
+          if (leaving) return;
+          report(slot, null);
+          setTimeout(step, 120);
+        });
+      }
+      step();
+    }
+
+    liveCheck();
 
     var was = pinned();
     hintNote(was ? "pinned: " + was + " \u2014 pick another, or play without one" : "pick a server, or type one above");
