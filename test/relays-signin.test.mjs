@@ -63,9 +63,10 @@ const HTTP_REPLY = packet(DATA, 1, Buffer.from("HTTP/1.1 200 OK\r\nContent-Lengt
  * Replies with the stream-0 greeting, then answers the first CONNECT: on port 443 with the next
  * sign-in scenario (each attempt takes the next entry), on port 80 with a plain HTTP reply.
  */
-let scenario = { signin: [], traffic: [true] };
+let scenario = { signin: [], traffic: [true], mc: [] };
 let signinAttempts = 0;
 let trafficAttempts = 0;
+let mcAttempts = 0;
 
 /* Socket accounting for the concurrency tests. A probe opens one socket per stream, so a relay in
    flight costs two; counting live sockets measures how many relays the pool has open. The set is
@@ -113,10 +114,13 @@ class FakeSocket {
   send(bytes) {
     this.sent.push(Buffer.from(bytes));
     if (!this.stream) {
-      this.stream = this.sent[0].readUInt16LE(6) === 443 ? "signin" : "traffic";
+      const port = this.sent[0].readUInt16LE(6);
+      this.stream = port === 443 ? "signin" : port === 25565 ? "mc" : "traffic";
       this.replies = this.stream === "signin"
         ? scenario.signin[signinAttempts++] || []
-        : (scenario.traffic[trafficAttempts++] ? [HTTP_REPLY] : []);
+        : this.stream === "mc"
+          ? scenario.mc[mcAttempts++] || []
+          : (scenario.traffic[trafficAttempts++] ? [HTTP_REPLY] : []);
     }
     if (this.sent.length === 2 && !this.stalled) this.deliver(this.replies);
   }
@@ -149,14 +153,15 @@ async function probe(replies, timeout = 500) {
  * Runs the full probe (traffic + sign-in). `traffic` is one boolean per traffic attempt (true = the
  * relay answers with HTTP), so a test can make the first attempt silent and the retry answer.
  */
-async function fullRelay(signinTries, { traffic = true, timeout = 500 } = {}) {
+async function fullRelay(signinTries, { traffic = true, mc = [], timeout = 500 } = {}) {
   const tries = typeof traffic === "boolean" ? [traffic, traffic, traffic] : traffic;
-  scenario = { signin: signinTries, traffic: tries };
+  scenario = { signin: signinTries, traffic: tries, mc };
   signinAttempts = 0;
   trafficAttempts = 0;
+  mcAttempts = 0;
   const relays = load();
   const result = await relays.probe("wss://relay.example/wisp/", timeout);
-  return { result, attempts: signinAttempts, trafficAttempts, relays };
+  return { result, attempts: signinAttempts, trafficAttempts, mcAttempts, relays };
 }
 
 /* --------------------------------------------------------- ClientHello parsing ---- */
@@ -307,6 +312,98 @@ test("a handshake that failed while traffic was down is retried once traffic pas
   assert.equal(trafficAttempts, 2, "traffic was retried");
   assert.equal(attempts, 2, "the stale handshake failure was not believed");
   assert.equal(result.signin, true);
+});
+
+/* ------------------------------------------------------- Minecraft-only relays ---- */
+
+/* A server's status reply, as the relay would carry it: packet framing, packet id 0, then the JSON. */
+function statusReply(json = '{"version":{"name":"1.8.9","protocol":47},"players":{"max":100,"online":3}}') {
+  const text = Buffer.from(json);
+  return packet(DATA, 1, Buffer.concat([Buffer.from([0x00, text.length]), text]));
+}
+
+/** Reads the handshake the probe sent, so a test can check the bytes the server would see. */
+function statusHandshake(bytes) {
+  let at = 0;
+  const varint = () => {
+    let value = 0, shift = 0, byte;
+    do {
+      byte = bytes[at++];
+      value |= (byte & 0x7f) << shift;
+      shift += 7;
+    } while (byte & 0x80);
+    return value >>> 0;
+  };
+  const length = varint();
+  const end = at + length;
+  const id = varint();
+  const protocol = varint();
+  const hostLength = varint();
+  const host = bytes.subarray(at, at + hostLength).toString("latin1");
+  at += hostLength;
+  const port = bytes.readUInt16BE(at);
+  at += 2;
+  const nextState = varint();
+  assert.equal(at, end, "the handshake frame ends where its length prefix says");
+  return { id, protocol, host, port, nextState, tail: [...bytes.subarray(end)] };
+}
+
+test("a relay that refuses port 80 is still usable when it carries Minecraft", async () => {
+  const { result, trafficAttempts, mcAttempts: mcTries } = await fullRelay(
+    [[packet(DATA, 1, serverHello())]],
+    { traffic: false, mc: [[statusReply()]] },
+  );
+
+  assert.equal(trafficAttempts, 2, "the HTTP test was retried as before");
+  assert.equal(mcTries, 1, "then the same relay was asked for a status ping");
+  assert.equal(result.ok, true, "a Minecraft answer is traffic this client can use");
+  assert.equal(result.via, "minecraft", "and the verdict says which test passed");
+  assert.equal(result.signin, true, "the sign-in preference still applies");
+});
+
+test("a relay that answers neither the HTTP test nor Minecraft is unusable", async () => {
+  const { result, mcAttempts: mcTries } = await fullRelay(
+    [[packet(DATA, 1, serverHello())]],
+    { traffic: false, mc: [] },
+  );
+
+  assert.equal(mcTries, 1, "the fallback ran");
+  assert.equal(result.ok, false, "two refusals are evidence");
+  assert.equal(result.via, undefined, "no path was credited");
+});
+
+test("a status reply that is not JSON does not make a relay usable", async () => {
+  const { result } = await fullRelay(
+    [[packet(DATA, 1, serverHello())]],
+    { traffic: false, mc: [[packet(DATA, 1, Buffer.from("closed"))]] },
+  );
+
+  assert.equal(result.ok, false, "only the status object counts");
+});
+
+test("the Minecraft probe sends a status handshake for 25565", async () => {
+  scenario = { signin: [], traffic: [true], mc: [[statusReply()]] };
+  mcAttempts = 0;
+  const relays = load();
+  const result = await relays.probeMinecraft("wss://relay.example/wisp/", 500);
+
+  assert.equal(result.ok, true);
+  const socket = FakeSocket.last;
+  const connect = socket.sent[0];
+  assert.equal(connect[0], 0x01, "first packet is CONNECT");
+  assert.equal(connect.readUInt16LE(6), 25565, "the Minecraft port");
+  assert.equal(connect.subarray(8).toString("latin1"), relays.mcHost, "the host the handshake names");
+
+  const data = socket.sent[1];
+  assert.equal(data[0], DATA, "second packet is DATA");
+  const handshake = statusHandshake(data.subarray(5));
+  assert.equal(handshake.id, 0, "packet id 0 is the handshake");
+  assert.equal(handshake.protocol, 47, "1.8, the version this client speaks");
+  assert.equal(handshake.host, relays.mcHost, "the address is in the handshake");
+  assert.equal(handshake.port, 25565, "and in the handshake's port field");
+  assert.equal(handshake.nextState, 1, "next state 1 is a status request");
+  assert.deepEqual(handshake.tail, [0x01, 0x00], "followed by the one-byte status request");
+  assert.equal(relays.mcHost, "mc.hypixel.net", "the always-on server the sweep also used");
 });
 
 test("probeBest hands back a relay that can carry the session", async () => {

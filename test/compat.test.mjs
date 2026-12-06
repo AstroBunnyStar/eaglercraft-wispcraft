@@ -117,6 +117,9 @@ function realm(opts = {}) {
     URL: { createObjectURL: () => "blob:probe", revokeObjectURL() {} },
     Element: { prototype: {} },
     AudioContext: function AudioContext() {},
+    indexedDB: opts.indexedDB === "blocked"
+      ? { open() { throw new Error("SecurityError: storage is blocked"); } }
+      : { open: () => ({ onerror: null, onsuccess: null, result: { close() {} } }) },
     Promise,
     Object,
     String,
@@ -206,6 +209,32 @@ test("storage that throws on write becomes in-memory storage, and says so", () =
   assert.equal(win.localStorage.length, 1);
   win.localStorage.removeItem("k");
   assert.equal(win.localStorage.getItem("k"), null);
+});
+
+test("a browser that blocks its own database says worlds will not survive, and still runs", () => {
+  const { win, appended } = realm({ indexedDB: "blocked" });
+  assert.equal(win.__wispCompat.caps.indexedDB, false);
+  assert.match(win.__wispCompat.warnings.join(" "), /IndexedDB/);
+  assert.match(win.__wispCompat.warnings.join(" "), /gone when the page is reloaded/);
+  assert.equal(win.__wispCompat.blocked, false, "losing worlds is a warning, not a lock-out");
+  assert.equal(appended.length, 0, "no panel for a browser that can still play");
+  assert.match(win.__wispCompat.details(), /IndexedDB: no/);
+});
+
+test("a browser with a database reports it", () => {
+  const { win } = realm();
+  assert.equal(win.__wispCompat.caps.indexedDB, true);
+  assert.match(win.__wispCompat.details(), /IndexedDB: yes/);
+});
+
+test("phones get the client at their own width, and the page cannot pan under a drag", () => {
+  assert.match(page, /<meta name="viewport" content="width=device-width, initial-scale=1[^"]*viewport-fit=cover/,
+    "the client page names a viewport at all");
+  assert.match(page, /user-scalable=no/, "a pinch does not zoom the game out from under a finger");
+  assert.match(page, /html, body \{ overscroll-behavior: none;/, "pull-to-refresh is off under the game");
+  assert.match(page, /#game_frame, #game_frame canvas \{ touch-action: none; \}/,
+    "a drag on the game surface is the client's, not the page's");
+  assert.match(page, /#wisp_compat_panel \{ touch-action: auto;/, "the panel still scrolls with a finger");
 });
 
 test("a browser that refuses workers falls back to one thread instead of failing", () => {
