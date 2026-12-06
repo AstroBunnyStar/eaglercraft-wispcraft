@@ -115,7 +115,7 @@ class FakeSocket {
     this.sent.push(Buffer.from(bytes));
     if (!this.stream) {
       const port = this.sent[0].readUInt16LE(6);
-      this.stream = port === 443 ? "signin" : port === 25565 ? "mc" : "traffic";
+      this.stream = port === 443 ? "signin" : port === 25565 || port === 25566 ? "mc" : "traffic";
       this.replies = this.stream === "signin"
         ? scenario.signin[signinAttempts++] || []
         : this.stream === "mc"
@@ -474,4 +474,65 @@ test("plain text and a handshake that is not a ServerHello both fail", async () 
   certificate[5] = 11;                                  // handshake type: Certificate
   const wrong = await probe([packet(DATA, 1, certificate)]);
   assert.equal(wrong.result.ok, false, "only a ServerHello proves the handshake started");
+});
+
+/* ------------------------------------------------------- live directory rows ---- */
+
+test("the directory probe asks one server for its status and reads the reply", async () => {
+  scenario = { signin: [], traffic: [true], mc: [[statusReply()]] };
+  mcAttempts = 0;
+  const relays = load();
+  const result = await relays.probeServer("wss://relay.example/wisp/", "play.originrealms.com", 25566, 500);
+
+  assert.equal(result.ok, true, "the row answered");
+  assert.equal(result.status.version.protocol, 47, "the reply is parsed, not just seen");
+  assert.equal(result.status.players.online, 3);
+
+  const socket = FakeSocket.last;
+  assert.equal(socket.sent.length, 2, "one CONNECT and one handshake - no second request");
+  const connect = socket.sent[0];
+  assert.equal(connect.readUInt16LE(6), 25566, "the row's own port");
+  assert.equal(connect.subarray(8).toString("latin1"), "play.originrealms.com", "the row's own host");
+  const handshake = statusHandshake(socket.sent[1].subarray(5));
+  assert.equal(handshake.host, "play.originrealms.com", "the address the server sees is the row's");
+  assert.equal(handshake.port, 25566, "and so is the port");
+  assert.equal(handshake.protocol, 47);
+  assert.equal(mcAttempts, 1, "one request for the row, no retry");
+});
+
+test("a status reply split across DATA packets is read once it is whole", async () => {
+  const payload = statusReply().subarray(5);
+  scenario = {
+    signin: [],
+    traffic: [true],
+    mc: [[packet(DATA, 1, payload.subarray(0, 12)), packet(DATA, 1, payload.subarray(12))]],
+  };
+  mcAttempts = 0;
+  const relays = load();
+  const result = await relays.probeServer("wss://relay.example/wisp/", "example.net", 25565, 500);
+
+  assert.equal(result.ok, true, "the two halves are one reply");
+  assert.equal(result.status.players.online, 3);
+});
+
+test("a reply that will not parse is still an answer, without details", async () => {
+  /* a raw control character in the MOTD is what one live server sends; the JSON stays unreadable but
+     the relay did carry a status object, so the row is not reported as down */
+  scenario = { signin: [], traffic: [true], mc: [[statusReply('{"players":{"online":7},"description":{"text":"a\u000bb"}}')]] };
+  mcAttempts = 0;
+  const relays = load();
+  const result = await relays.probeServer("wss://relay.example/wisp/", "example.net", 25565, 500);
+
+  assert.equal(result.ok, true, "the relay carried the status object");
+  assert.equal(Object.keys(result.status).length, 0, "only the details are lost");
+});
+
+test("a relay that closes the row's stream reports no answer", async () => {
+  scenario = { signin: [], traffic: [true], mc: [] };
+  mcAttempts = 0;
+  const relays = load();
+  const result = await relays.probeServer("wss://relay.example/wisp/", "example.net", 25565, 300);
+
+  assert.equal(result.ok, false, "a closed stream is not an answer");
+  assert.equal(result.status, null, "and carries no reply");
 });
