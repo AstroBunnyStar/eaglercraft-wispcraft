@@ -3295,6 +3295,8 @@ var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;le
   .row .ip{color:#7fe04a;font-size:.7rem}
   .row .live{color:#5d6d57;font-size:.66rem;text-align:right;white-space:nowrap}
   .row .live.up{color:#7fe04a}
+  /* answered, but not for this client: not a failure of the relay, not a row to walk into either */
+  .row .live.warn{color:#c2a052}
   .row .live.down{color:#8a5a4f}
   /* a phone cannot hold the address, the state and two buttons on one line: the state drops below
      them rather than squeezing the name out */
@@ -3703,7 +3705,12 @@ window.WispRelays = (function () {
       else if (ch === "}" && --depth === 0) end = i + 1;
     }
     if (end < 0) return undefined;
-    try { return JSON.parse(text.slice(start, end)); } catch (e) { return {}; }
+    var slice = text.slice(start, end);
+    try { return JSON.parse(slice); } catch (e) {}
+    /* control characters are illegal inside a JSON string, and servers put them in the MOTD: one row
+       answers for protocol 340 only because its MOTD carries them, so they cost the details instead
+       of the whole answer */
+    try { return JSON.parse(slice.replace(/[\u0000-\u001f]+/g, " ")); } catch (e) { return {}; }
   }
 
   /* One status handshake through one relay, for any address, resolving with the reply when there is
@@ -3949,7 +3956,7 @@ window.WispRelays = (function () {
     { name: "BlocksMC", host: "blocksmc.com", note: "1.8-1.21 network, no account needed" },
     { name: "Minemen Club", host: "minemen.club", note: "PvP practice, SRV to geo host" },
     { name: "Hypixel", host: "hypixel.net", note: "needs a signed-in Microsoft account" },
-    { name: "CubeCraft", host: "cubecraft.net", note: "needs a signed-in Microsoft account" },
+    { name: "CubeCraft", host: "play.cubecraft.net", note: "Java 1.21.8+ only - this client cannot join" },
     { name: "2b2t", host: "2b2t.org", note: "anarchy, expect a queue" },
     { name: "Origin Realms", host: "originrealms.com", note: "custom survival worlds, SRV to the play host" },
     { name: "ManaCube", host: "manacube.com", note: "1.8-1.21 network, 1000+ players" }
@@ -4469,11 +4476,12 @@ window.WispRelays = (function () {
         if (!slot) return;
         var ok = !!(answer && answer.ok), status = (answer && answer.status) || null;
         var version = (status && status.version) || {}, players = (status && status.players) || {};
-        var text, title;
+        var text, title, tone = ok ? "up" : "down";
         if (!ok) {
           text = "no answer";
           title = "no status through " + relay;
         } else if (version.protocol && version.protocol !== 47) {
+          tone = "warn";
           /* the row answers, but to a client that is not this one: the reply names another version,
              and Eaglercraft speaks 47 */
           text = "answered, not 1.8";
@@ -4488,7 +4496,7 @@ window.WispRelays = (function () {
           title = "answered a 1.8 status through " + relay;
         }
         slot.textContent = text;
-        slot.className = "live " + (ok ? "up" : "down");
+        slot.className = "live " + tone;
         slot.title = title;
       }
       function step() {

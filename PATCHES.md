@@ -413,10 +413,13 @@ the relay this launch will use, one handshake per row, in order.
   uses), so `originrealms.com` is asked as `play.originrealms.com:25565` - the address a player would
   reach - rather than as the bare apex the relay cannot dial.
 - **What the chip says.** `answers · 1,223 online · 377 ms` for a reply with protocol 47;
-  `answered, not 1.8` when the relay carried a status but the server named another protocol (the
+  `answered, not 1.8` in amber, not the green a working row gets, when the relay carried a status but
+  the server named another protocol (the
   number and version name are in the tooltip), and `no answer` for a closed stream or a timeout. A
-  reply that will not parse - one live server puts a raw control character in its MOTD - still counts
-  as an answer and shows its latency, because the relay did carry it.
+  reply that will not parse is still an answer and shows its latency, because the relay did carry it;
+  before that, a reply carrying raw control characters - which are illegal inside a JSON string, and
+  one server puts them in its MOTD - is re-parsed with them replaced, and that is what lets
+  CubeCraft's own status name its protocol at all.
 
 The code is the same handshake the relay fallback already sends, generalised: `statusRequestFor(host,
 port)` and `probeServer(url, host, port, timeout)` in the relay module, with `readStatus()` matching
@@ -444,6 +447,22 @@ sign-in on one relay), seven are one per row. CubeCraft is the one row that answ
 and port, the handshake is packet id 0 / protocol 47 with that address, one CONNECT and one
 handshake are sent (no second request), a reply split over two DATA frames is read once it is whole,
 an unparseable reply still counts as an answer, and a relay that closes the stream reports none.
+
+### CubeCraft is listed, and cannot be joined (2026-12-06)
+
+Its chip read `answered, not 1.8` while its note said only that it needs a signed-in Microsoft
+account, which read as joinable. It is not joinable, for any account: this client speaks 1.8.8
+(protocol 47) and CubeCraft's own status advertises `We support: 1.20-1.21` with protocol 340, while
+its support pages (updated 2026-08-17) require Java 1.21.8 and above.
+
+A login handshake was sent through two relays to measure it directly: CubeCraft closed the stream
+without a packet for protocol 47, 763 and 767 alike, while the same 1.8 login to Hypixel came back
+with an encryption request. The close is CubeCraft's own gate on this path - it says nothing about
+versions - so the version verdict here is the operator's advertised one, not a login test.
+
+The row now uses the address the operator documents, `play.cubecraft.net` (it answers directly, with
+no SRV record), and its note says `Java 1.21.8+ only - this client cannot join`. The chip still
+measures the row live; it is how the mismatch was noticed.
 
 ## The picked server as a row (`index.html`, `servers.dat`)
 
