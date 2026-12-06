@@ -515,15 +515,25 @@ test("a status reply split across DATA packets is read once it is whole", async 
   assert.equal(result.status.players.online, 3);
 });
 
-test("a reply that will not parse is still an answer, without details", async () => {
-  /* a raw control character in the MOTD is what one live server sends; the JSON stays unreadable but
-     the relay did carry a status object, so the row is not reported as down */
-  scenario = { signin: [], traffic: [true], mc: [[statusReply('{"players":{"online":7},"description":{"text":"a\u000bb"}}')]] };
+test("a raw control character in the MOTD costs the MOTD, not the answer", async () => {
+  /* a real server puts one in its MOTD; control characters are illegal inside a JSON string, so the
+     reply is re-parsed with them replaced - otherwise the row loses the protocol it reports */
+  scenario = { signin: [], traffic: [true], mc: [[statusReply("{\"players\":{\"online\":7},\"description\":{\"text\":\"a\u000bb\"}}")]] };
   mcAttempts = 0;
   const relays = load();
   const result = await relays.probeServer("wss://relay.example/wisp/", "example.net", 25565, 500);
 
   assert.equal(result.ok, true, "the relay carried the status object");
+  assert.equal(result.status.players.online, 7, "the rest of the reply survives");
+});
+
+test("a balanced reply that is not JSON is still an answer, without details", async () => {
+  scenario = { signin: [], traffic: [true], mc: [[statusReply("{\"players\":{\"online\":}}")]] };
+  mcAttempts = 0;
+  const relays = load();
+  const result = await relays.probeServer("wss://relay.example/wisp/", "example.net", 25565, 500);
+
+  assert.equal(result.ok, true, "the relay carried a status object");
   assert.equal(Object.keys(result.status).length, 0, "only the details are lost");
 });
 
