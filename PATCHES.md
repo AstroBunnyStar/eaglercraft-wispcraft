@@ -379,6 +379,25 @@ tab, and a launch with a row to add holds it for about a second and a half so th
 That is why the picker is a URL and not the default screen — the page has no game to show while a
 player picks.
 
+### Two more servers, measured through a relay (2026-12-06)
+
+The directory grew from five networks to seven. Both new entries were checked the way the
+heading above describes - a 1.8 status handshake sent through a wisp relay (`anura.pro`), the SRV
+record resolved first, the JSON parsed - not taken from a list:
+
+| host | SRV | answer through the relay |
+| --- | --- | --- |
+| `originrealms.com` | `play.originrealms.com:25565` | protocol 47, ~145 players |
+| `manacube.com` | `donutshield` host, 25565 (`play.manacube.com` also answers directly) | protocol 47, ~1085 players |
+
+`pika-network.net` was tried and refused: the relay closes the stream after the CONNECT, on the SRV
+target as well as the bare domain, so it is not in the list. The notes say nothing about accounts
+because a status reply does not; a server that turns out to need a signed-in Microsoft account is
+the same case as Hypixel and CubeCraft, which carry that note already.
+
+`tools/walk-picker.mjs --check` still holds the contract these rows live in (the first row is
+BlocksMC, every row carries a name, host and note), and nothing in the picker changed.
+
 ## The picked server as a row (`index.html`, `servers.dat`)
 
 Three ways to hand the client a Java server were measured on a local build, and only the third joins:

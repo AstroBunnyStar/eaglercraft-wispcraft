@@ -175,3 +175,23 @@ test("a recent pass never starts the search", async () => {
   await settle();
   assert.equal(cached.best.length, 0, "a passed relay costs neither a probe nor a search");
 });
+
+/* The directory rows are data the picker trusts: each one is written straight into the client's
+   server list, so a row with a scheme, a port or a slash in it would produce a row that cannot be
+   dialled. They are bare domains - SRV is resolved by the page at pick time - and no host repeats. */
+test("every directory row is a bare host with a name and a note", () => {
+  const rows = [...html.matchAll(/\{ name: "([^"]+)", host: "([^"]+)", note: "([^"]+)" \}/g)]
+    .map((m) => ({ name: m[1], host: m[2], note: m[3] }));
+
+  assert.ok(rows.length >= 7, `the directory holds ${rows.length} rows`);
+  for (const row of rows) {
+    assert.match(row.host, /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$/i, `${row.name}: ${row.host} is a bare host`);
+    assert.doesNotMatch(row.host, /:\/\/|\/|:\d+$/, `${row.name}: no scheme, path or port`);
+    assert.ok(row.note.length >= 8, `${row.name} says something about itself`);
+  }
+  const hosts = rows.map((row) => row.host);
+  assert.equal(new Set(hosts).size, hosts.length, "no duplicate hosts");
+  assert.ok(hosts.includes("blocksmc.com"), "the first row BlocksMC stays in the list");
+  assert.ok(hosts.includes("originrealms.com") && hosts.includes("manacube.com"),
+    "the two rows measured through a relay are listed");
+});
