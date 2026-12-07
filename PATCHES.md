@@ -496,9 +496,19 @@ of sockets on a link that pays for them.
   bare apex the relay cannot dial. Both copies of the lookup (`index.html` for the launch and the row
   picker, `play.html`'s shell for a join at game time) now ask Cloudflare, Google, AdGuard and
   NextDNS in turn - all four answer the same JSON shape, checked 2026-12-07 and kept in step because
-  both copies live in this tree - and each answer is bounded (2.5 s per provider, 4 s for the whole
-  lookup). A resolver that accepts the request and then never replies is the old worst case, because
-  `fetch` has no timeout of its own.
+  both copies live in this tree - and each answer is bounded: 600 ms at most for one provider, 2 s
+  for the whole lookup, and each provider takes an equal share of what is left (500 ms when all four
+  hang, more when an earlier one fails at once). Those numbers are set by the callers, not by the
+  network. The launcher hands the tab over 3 s after a pick (`installRow`'s race) and the page's join
+  hook releases its CONNECT after 2.5 s, so a lookup that outlived either cap could never help: with
+  the first cut (2.5 s per provider, 4 s in total) the third and fourth providers were unreachable
+  by construction and only the first two could ever answer. All four now fit inside the smaller cap,
+  against 0.10-0.24 s measured per provider on 2026-12-07. A resolver that accepts the request and
+  then never replies is the old worst case, because `fetch` has no timeout of its own.
+
+`test/play-srv-hook.test.mjs` pins this: it reads both copies of the lookup, requires the same pair
+in each, finds the hand-over and the hook's release in the code, and fails if the total stops fitting
+inside either - or if a provider's slice drops below a usable 250 ms.
 `
 ## The picked server as a row (`index.html`, `servers.dat`)
 

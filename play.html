@@ -1097,8 +1097,12 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
     return best.target + (best.port && best.port !== 25565 ? ":" + best.port : "");
   }
   /* One resolver's answer, bounded. A network that accepts the request and then never answers is
-     what a filtered link looks like, and without a deadline the next provider is never asked. */
-  var SRV_ASK_MS = 2500, SRV_TOTAL_MS = 4000;
+     what a filtered link looks like, and without a deadline the next provider is never asked.
+     Both numbers are sized by the caller here: this hook releases the join's CONNECT after 2.5 s,
+     and the launcher that wrote the same lookup hands the tab over after 3 s, so all four providers
+     fit inside the smaller cap - 2 s in total, 600 ms at most for one - rather than a budget no
+     answer could arrive inside. 0.10-0.24 s per provider was measured on 2026-12-07. */
+  var SRV_ASK_MS = 600, SRV_TOTAL_MS = 2000;
   function askDoh(url, ms) {
     return Promise.race([fetch(url, { headers: { accept: "application/dns-json" } }),
       new Promise(function (_, fail) {
@@ -1120,9 +1124,10 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
     ];
     var deadline = Date.now() + SRV_TOTAL_MS;
     function ask(i) {
-      var left = deadline - Date.now();
+      var left = deadline - Date.now(), rest = endpoints.length - i;
       if (i >= endpoints.length || left <= 0) return Promise.resolve(undefined);
-      return askDoh(endpoints[i], Math.min(SRV_ASK_MS, left)).then(function (r) {
+      var share = Math.min(SRV_ASK_MS, Math.max(1, Math.floor(left / rest)));
+      return askDoh(endpoints[i], share).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
       }).then(function (json) {
@@ -4095,8 +4100,13 @@ window.WispRelays = (function () {
   }
   /* One resolver's answer, bounded. A network that accepts the request and then never answers is
      what a filtered link looks like, and without a deadline the next provider is never asked. The
-     fetch itself is left to finish or fail on its own; nothing waits for it. */
-  var SRV_ASK_MS = 2500, SRV_TOTAL_MS = 4000;
+     fetch itself is left to finish or fail on its own; nothing waits for it.
+     Both numbers are sized by the callers, not by the network: the launcher hands the tab over 3 s
+     after a pick (installRow's race) and the page's join hook releases its CONNECT after 2.5 s, so a
+     lookup that outlived either cap could never help. All four providers therefore fit inside the
+     smaller one - 2 s in total, 600 ms at most for a single provider - which is still room over the
+     0.10-0.24 s each one took when measured on 2026-12-07. */
+  var SRV_ASK_MS = 600, SRV_TOTAL_MS = 2000;
   function askDoh(url, ms) {
     return Promise.race([fetch(url, { headers: { accept: "application/dns-json" } }),
       new Promise(function (_, fail) {
@@ -4120,9 +4130,13 @@ window.WispRelays = (function () {
     ];
     var deadline = Date.now() + SRV_TOTAL_MS;
     function ask(i) {
-      var left = deadline - Date.now();
+      var left = deadline - Date.now(), rest = asks.length - i;
       if (i >= asks.length || left <= 0) return Promise.resolve(undefined);
-      return askDoh(asks[i], Math.min(SRV_ASK_MS, left)).then(function (r) {
+      /* an equal share of what is left, never more than SRV_ASK_MS: when every provider hangs each
+         gets SRV_TOTAL_MS / 4, and a provider that fails at once leaves a larger share for the ones
+         after it, so the fourth is never handed a token slice of a budget the first one ate */
+      var share = Math.min(SRV_ASK_MS, Math.max(1, Math.floor(left / rest)));
+      return askDoh(asks[i], share).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
       }).then(function (json) {
