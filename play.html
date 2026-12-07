@@ -997,17 +997,33 @@
     if (!best || best.target === host) return null;
     return best.target + (best.port && best.port !== 25565 ? ":" + best.port : "");
   }
+  /* One resolver's answer, bounded. A network that accepts the request and then never answers is
+     what a filtered link looks like, and without a deadline the next provider is never asked. */
+  var SRV_ASK_MS = 2500, SRV_TOTAL_MS = 4000;
+  function askDoh(url, ms) {
+    return Promise.race([fetch(url, { headers: { accept: "application/dns-json" } }),
+      new Promise(function (_, fail) {
+        setTimeout(function () { fail(new Error("dns timeout")); }, ms);
+      })]);
+  }
   function resolveSrv(host) {
     var cached = srvCached(host);
     if (cached !== undefined) return Promise.resolve(cached === null ? undefined : cached);
     var name = encodeURIComponent("_minecraft._tcp." + host);
+    /* Four providers answering the same JSON shape, asked in order: which one is reachable is a
+       property of the network, not of the record, and one blocked provider used to cost the whole
+       answer - leaving an SRV-only server dialled as a bare host the relay cannot reach. */
     var endpoints = [
       "https://cloudflare-dns.com/dns-query?name=" + name + "&type=SRV",
-      "https://dns.google/resolve?name=" + name + "&type=SRV"
+      "https://dns.google/resolve?name=" + name + "&type=SRV",
+      "https://dns.adguard-dns.com/resolve?name=" + name + "&type=SRV",
+      "https://dns.nextdns.io/dns-query?name=" + name + "&type=SRV"
     ];
+    var deadline = Date.now() + SRV_TOTAL_MS;
     function ask(i) {
-      if (i >= endpoints.length) return Promise.resolve(undefined);
-      return fetch(endpoints[i], { headers: { accept: "application/dns-json" } }).then(function (r) {
+      var left = deadline - Date.now();
+      if (i >= endpoints.length || left <= 0) return Promise.resolve(undefined);
+      return askDoh(endpoints[i], Math.min(SRV_ASK_MS, left)).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
       }).then(function (json) {

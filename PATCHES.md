@@ -464,6 +464,42 @@ The row now uses the address the operator documents, `play.cubecraft.net` (it an
 no SRV record), and its note says `Java 1.21.8+ only - this client cannot join`. The chip still
 measures the row live; it is how the mismatch was noticed.
 
+Its **Play** button is disabled and reads *Cannot join*: the row keeps its place, because the note is
+the useful part - what the network is, and what it needs - but a button that writes a row this client
+cannot join is worse than no button, and the click is guarded as well as the button. **Copy IP** stays
+enabled: the address is the right one for a Java client. The row is marked in the directory itself
+(`joinable: false`), so the picker does not keep a second list of which rows work.
+
+### Different connections get different budgets (2026-12-07)
+
+Everything above was measured on a fast home link, and assumed it. Three parts of the launch were
+tuned for a ~30 ms round trip, and on a link that is not that, they failed in ways the player cannot
+see: a healthy relay read as dead, an SRV-only server written as an address nothing answers, a wave
+of sockets on a link that pays for them.
+
+- **Budgets scale with the link.** A probe is not one round trip - socket handshake, wisp greeting,
+  CONNECT, upstream connect, request - so a 300-600 ms link (satellite, congested mobile, hotel
+  Wi-Fi) spends longer than the fixed 3.5 s budget on a chain a 30 ms link finishes in about 300 ms,
+  and the relay was reported dead on every launch: the one outcome a slow link cannot afford, since
+  the sweep that follows is slower still. Every probe timeout now goes through `timeBudget()`: below
+  100 ms nothing changes, above it the budget scales with `navigator.connection.rtt` up to three
+  times, capped at 15 s. Chromium and Android report that estimate; Firefox and Safari report
+  nothing, so there the budgets stay exactly as measured. `probeAll()` and `probeBest()` scale their
+  own deadlines with it, so a longer probe is still cleared by the backstop instead of being cut off.
+- **Metered links open fewer sockets.** `saveData`, `slow-2g` and `2g` drop the probe wave from
+  `PROBE_LIMIT` (8 relays, two sockets each) to 3 - six sockets rather than sixteen before the game
+  has downloaded a byte. 3G, 4G and Wi-Fi keep the measured eight. `probeLimit` still reports the
+  fast link's number, so the socket ceilings in the tests are unchanged.
+- **SRV survives a blocked resolver.** `_minecraft._tcp` was asked of Cloudflare and Google only, so
+  a network that blocks either - schools, carriers, and some countries block a DoH endpoint by name -
+  cost the record, and an SRV-only server (`minemen.club`, `originrealms.com`) was then written as the
+  bare apex the relay cannot dial. Both copies of the lookup (`index.html` for the launch and the row
+  picker, `play.html`'s shell for a join at game time) now ask Cloudflare, Google, AdGuard and
+  NextDNS in turn - all four answer the same JSON shape, checked 2026-12-07 and kept in step because
+  both copies live in this tree - and each answer is bounded (2.5 s per provider, 4 s for the whole
+  lookup). A resolver that accepts the request and then never replies is the old worst case, because
+  `fetch` has no timeout of its own.
+`
 ## The picked server as a row (`index.html`, `servers.dat`)
 
 Three ways to hand the client a Java server were measured on a local build, and only the third joins:

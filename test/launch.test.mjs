@@ -180,8 +180,8 @@ test("a recent pass never starts the search", async () => {
    server list, so a row with a scheme, a port or a slash in it would produce a row that cannot be
    dialled. They are bare domains - SRV is resolved by the page at pick time - and no host repeats. */
 test("every directory row is a bare host with a name and a note", () => {
-  const rows = [...html.matchAll(/\{ name: "([^"]+)", host: "([^"]+)", note: "([^"]+)" \}/g)]
-    .map((m) => ({ name: m[1], host: m[2], note: m[3] }));
+  const rows = [...html.matchAll(/\{ name: "([^"]+)", host: "([^"]+)", note: "([^"]+)"(, joinable: false)? \}/g)]
+    .map((m) => ({ name: m[1], host: m[2], note: m[3], joinable: !m[4] }));
 
   assert.ok(rows.length >= 7, `the directory holds ${rows.length} rows`);
   for (const row of rows) {
@@ -194,4 +194,16 @@ test("every directory row is a bare host with a name and a note", () => {
   assert.ok(hosts.includes("blocksmc.com"), "the first row BlocksMC stays in the list");
   assert.ok(hosts.includes("originrealms.com") && hosts.includes("manacube.com"),
     "the two rows measured through a relay are listed");
+  const blocked = rows.filter((row) => !row.joinable).map((row) => row.host);
+  assert.deepEqual(blocked, ["play.cubecraft.net"],
+    "the one row this client cannot join says so, and no other row does");
+});
+
+/* A row stays listed because its note is worth reading; what goes is the button that would write a row
+   the client cannot use. */
+test("the unjoinable row is listed without a working Play button", () => {
+  assert.match(CONTROLLER, /textContent = server\.joinable === false \? "Cannot join" : "Play"/);
+  assert.match(CONTROLLER, /play\.disabled = true/);
+  assert.match(CONTROLLER, /if \(server\.joinable !== false\) choose\(server\.host\)/,
+    "the click is guarded as well as the button");
 });

@@ -132,8 +132,11 @@ class FakeSocket {
   }
 }
 
-function load() {
+function load(options = {}) {
   const sandbox = { window: {}, URL, atob, WebSocket: FakeSocket, setTimeout, clearTimeout };
+  /* the launcher reads the browser's own link estimate; a sandbox without it is the Firefox/Safari
+     case, where every budget stays exactly as measured on a fast link */
+  if (options.connection) sandbox.navigator = { connection: options.connection };
   vm.createContext(sandbox);
   vm.runInContext(SOURCE, sandbox, { filename: "index.html" });
   const relays = sandbox.window.WispRelays;
@@ -535,6 +538,33 @@ test("a balanced reply that is not JSON is still an answer, without details", as
 
   assert.equal(result.ok, true, "the relay carried a status object");
   assert.equal(Object.keys(result.status).length, 0, "only the details are lost");
+});
+
+/* -------------------------------------------------------------- link budgets ---- */
+
+test("a high-latency link is given a longer budget, a fast one is not", () => {
+  const fast = load({ connection: { rtt: 50, effectiveType: "4g" } });
+  assert.equal(fast.timeBudget(4000), 4000, "a 50 ms link keeps the measured budget");
+
+  const slow = load({ connection: { rtt: 400, effectiveType: "3g" } });
+  assert.equal(slow.timeBudget(4000), 12000, "400 ms round trips get three times the budget");
+  assert.equal(slow.timeBudget(12000), 15000, "and the cap still bounds one dead relay");
+  assert.equal(slow.timeBudget(1000), 3000, "the scale itself stops at three");
+
+  assert.equal(load().timeBudget(3500), 3500, "a browser with no estimate changes nothing");
+  assert.equal(load({ connection: { rtt: 0 } }).timeBudget(3500), 3500, "a zero estimate means unknown");
+});
+
+test("a metered or 2G link opens fewer sockets at once", () => {
+  const fast = load({ connection: { rtt: 50, effectiveType: "4g" } });
+  assert.equal(fast.probeCap(), fast.probeLimit, "Wi-Fi and 4G keep the measured wave");
+  assert.equal(load().probeCap(), fast.probeLimit, "a browser with no estimate keeps it too");
+  assert.equal(load({ connection: { effectiveType: "3g" } }).probeCap(), fast.probeLimit, "3G keeps it");
+
+  assert.equal(load({ connection: { saveData: true, effectiveType: "4g" } }).probeCap(), 3,
+    "save-data asks for the smaller wave");
+  assert.equal(load({ connection: { effectiveType: "2g" } }).probeCap(), 3, "2G gets the smaller wave");
+  assert.equal(load({ connection: { effectiveType: "slow-2g" } }).probeCap(), 3, "and so does slow-2g");
 });
 
 test("a relay that closes the row's stream reports no answer", async () => {
