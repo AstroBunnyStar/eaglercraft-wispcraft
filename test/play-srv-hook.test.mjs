@@ -129,6 +129,32 @@ test("a lookup that never answers still releases the frame", async () => {
     page.sent.length === 2 && hostOf(page.sent[0]).host === "slow.example.net", `${page.sent.length} frames`);
 });
 
+/* The lookup has two callers with a deadline of their own, and an answer that arrives after either
+   is worth nothing: the launcher hands the tab over 3 s after a pick, and this hook releases the
+   join's CONNECT after 2.5 s. All four providers therefore have to fit inside the smaller cap, and
+   the two copies of the lookup (index.html for the launch, play.html's shell here) have to agree on
+   the numbers - one of them drifting is the copy that misses. */
+test("the lookup deadlines fit inside the hand-over and the hook's release", () => {
+  const launcher = fs.readFileSync("index.html", "utf8");
+  const pairs = [...`${launcher}\n${html}`.matchAll(/var SRV_ASK_MS = (\d+), SRV_TOTAL_MS = (\d+);/g)]
+    .map((m) => ({ ask: Number(m[1]), total: Number(m[2]) }));
+  check("both copies of the lookup carry the deadlines", pairs.length >= 2, `${pairs.length} copies`);
+  check("every copy uses the same pair",
+    pairs.length > 0 && pairs.every((p) => p.ask === pairs[0].ask && p.total === pairs[0].total),
+    JSON.stringify(pairs));
+
+  const handover = Number((/setTimeout\(function \(\) \{ done\(""\); \}, (\d+)\)/.exec(launcher) || [])[1]);
+  const release = Number((/setTimeout\(function \(\) \{ go\(data\); \}, (\d+)\)/.exec(hookSource) || [])[1]);
+  check("the launcher's hand-over deadline is found", handover > 0, String(handover));
+  check("the hook's release deadline is found", release > 0, String(release));
+
+  const { ask, total } = pairs[0] || {};
+  check("the whole lookup fits inside the hand-over", total <= handover, `${total} vs ${handover} ms`);
+  check("the whole lookup fits inside the hook's release", total <= release, `${total} vs ${release} ms`);
+  check("all four providers fit in the total", total <= ask * 4, `${ask} ms x 4 vs ${total} ms`);
+  check("each provider still gets a usable slice", total / 4 >= 250, `${total / 4} ms each`);
+});
+
 test("the tracked tool still finds the page's hook", () => {
   const run = spawnSync(process.execPath, ["tools/patch-play-srv-hook.mjs", "--check"], { encoding: "utf8" });
   check("the page carries the hook the tool applies", run.status === 0, `${run.stdout}${run.stderr}`);
