@@ -36,6 +36,10 @@
  *  26. The account line in Wisp Settings - one line under the picker says whether the saved account
  *      can still join and when its token runs out, and Renew trades the stored token for a session
  *      instead of asking for a new code.
+ *  27. Storage fallback - the launcher's shim is copied to the top of the bundle, so a browser that
+ *      refuses localStorage does not take the game page down with it.
+ *  28. Account restore hook - the boot sign-in is published as `__restoreAccount`, so the storage
+ *      shim can apply the account list once its IndexedDB copy has been read back.
  * 7 before 4/5/6 because it rewrites the line patch 3 leaves behind; the numbers otherwise follow
  * the order they were added to the launcher, not the order they run.
  *
@@ -1796,6 +1800,33 @@ if (!storageBlock) {
         (spans.length > 1 ? ` (${spans.length - 1} stale copy/copies dropped)` : ""),
     );
   }
+}
+
+// ---------------------------------------------------------------- patch 28: account restore hook
+/* The bundle signs the last used account in while it is still parsing, from the account list it
+   reads out of localStorage - inline, with no way in from outside. A browser that refuses storage
+   reads that list only after the line has gone by (the shim's copy has to come out of IndexedDB), so
+   the tab came up signed out with every account stored. This is the same work wrapped in a function
+   and published as `__restoreAccount`, still called at boot; the shim calls it again once the copy is
+   back. It answers at once when somebody is already signed in, so the second call cannot sign in
+   twice, and an expired token takes the renewal path the bundle already took. The anchor is required:
+   without it the shim's account restore would silently never run. */
+const RESTORE_OLD =
+  "if(localStorage.wispcraft_accounts){const A=zI();A&&(async()=>{try{fI.msToken=A.ms,fI.yggToken=A.token," +
+  "fI.user=await ZA(fI.yggToken)}catch(A){fI.yggToken=await lA(fI.msToken),fI.user=await ZA(fI.yggToken)}})()}";
+const RESTORE_NEW =
+  "A.__restoreAccount=function(){if(fI.user)return Promise.resolve(!0);var __acc=zI();" +
+  "if(!__acc)return Promise.resolve(!1);return(async()=>{try{fI.msToken=__acc.ms,fI.yggToken=__acc.token," +
+  "fI.user=await ZA(fI.yggToken)}catch(A){fI.yggToken=await lA(fI.msToken),fI.user=await ZA(fI.yggToken)}" +
+  "return!0})()};if(localStorage.wispcraft_accounts)A.__restoreAccount();";
+if (js.includes(RESTORE_NEW)) {
+  lines.push("[ok]   the boot account restore is published as __restoreAccount");
+} else if (!js.includes(RESTORE_OLD)) {
+  fatal = "account restore patch: the boot sign-in was not in the expected shape";
+} else {
+  js = js.split(RESTORE_OLD).join(RESTORE_NEW);
+  changed++;
+  lines.push("[fix]  the boot account restore is published as __restoreAccount");
 }
 
 // ---------------------------------------------------------------- validate before writing
