@@ -56,8 +56,26 @@ function device({ ua = "", touch = 0, memory = 0, search = "", coarse = false, f
   return window.WispDevice;
 }
 
+/* a stand-in for the browser's own Storage: the block tells the two apart by the interface tag, so
+   this one carries it, exactly as `Object.prototype.toString.call(localStorage)` does in Chrome */
 function memoryStorage() {
   const map = new Map();
+  const store = {
+    getItem: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
+    setItem: (k, v) => { map.set(String(k), String(v)); },
+    removeItem: (k) => { map.delete(String(k)); },
+    clear: () => { map.clear(); },
+    key: (i) => [...map.keys()][i] ?? null,
+    get length() { return map.size; },
+  };
+  Object.defineProperty(store, Symbol.toStringTag, { value: "Storage" });
+  return store;
+}
+
+/* what play.html's compatibility check installs: a plain object, [object Object], that answers writes
+   and forgets them when the page reloads */
+function pageMemoryStore(seed = {}) {
+  const map = new Map(Object.entries(seed));
   return {
     getItem: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
     setItem: (k, v) => { map.set(String(k), String(v)); },
@@ -202,6 +220,136 @@ test("a browser that only refuses writes gets the shim too", async () => {
   window.localStorage.setItem("k", "v");
   assert.equal(window.localStorage.getItem("k"), "v");
   assert.equal(await window.__wispStorage.ready, true);
+});
+
+/* A tiny IndexedDB stand-in: one store, one cursor, rows read back in insertion order. Enough for
+   the hydration path, which only opens the database and walks a cursor. */
+function fakeIndexedDB(rows) {
+  const entries = Object.entries(rows);
+  function storeApi() {
+    return {
+      put() {}, delete() {},
+      openCursor() {
+        const cursor = { result: null, onsuccess: null, onerror: null };
+        let at = 0;
+        const step = () => {
+          if (at >= entries.length) { cursor.result = null; cursor.onsuccess && cursor.onsuccess(); return; }
+          const [key, value] = entries[at++];
+          cursor.result = { key, value, continue: step };
+          cursor.onsuccess && cursor.onsuccess();
+        };
+        setTimeout(step, 0);
+        return cursor;
+      },
+    };
+  }
+  return {
+    open() {
+      const request = { result: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null };
+      setTimeout(() => {
+        request.result = { transaction: () => ({ objectStore: storeApi }) };
+        request.onsuccess && request.onsuccess();
+      }, 0);
+      return request;
+    },
+  };
+}
+
+function blockedWindow(rows, extra = {}) {
+  const window = { indexedDB: fakeIndexedDB(rows), ...extra };
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    get() { const err = new Error("the operation is insecure"); err.name = "SecurityError"; throw err; },
+  });
+  return window;
+}
+
+const SAVED = "wss://saved.example/wisp/";
+const DEFAULT_RELAY = "wss://default.example/wisp/";
+
+function fakeClient(calls, result = { ok: true }) {
+  return {
+    wispUrl: DEFAULT_RELAY,
+    switchRelay(url, sessionOnly) {
+      calls.push({ to: "switchRelay", url, sessionOnly });
+      if (result && result.ok) this.wispUrl = url;
+      return Promise.resolve(result);
+    },
+    setWispUrl(url) { calls.push({ to: "setWispUrl", url }); this.wispUrl = url; },
+  };
+}
+
+test("a stored relay is applied once IndexedDB has been read back", async () => {
+  const calls = [];
+  const window = blockedWindow({ wispcraft_wispurl: SAVED }, { wispcraft: fakeClient(calls) });
+  store(window);
+
+  assert.equal(await window.__wispStorage.ready, true, "the copy was read back");
+  assert.equal(calls.length, 1, "the stored relay is applied once, not on every tick");
+  assert.equal(calls[0].to, "switchRelay", "the client is rebuilt on it, not just pointed at it");
+  assert.equal(calls[0].url, SAVED, "and the relay is the stored one");
+  assert.equal(calls[0].sessionOnly, true, "the switch does not rewrite storage it came from");
+  assert.equal(window.wispcraft.wispUrl, SAVED, "the client now reports the stored relay");
+});
+
+test("a switch that does not take still moves the relay the join will dial", async () => {
+  const calls = [];
+  const window = blockedWindow({ wispcraft_wispurl: SAVED }, { wispcraft: fakeClient(calls, { ok: false }) });
+  store(window);
+  await window.__wispStorage.ready;
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(calls[0].to, "switchRelay");
+  assert.equal(calls[1] && calls[1].to, "setWispUrl", "connect_tcp reads wispUrl, so it is set directly");
+  assert.equal(calls[1].url, SAVED);
+  assert.equal(window.wispcraft.wispUrl, SAVED);
+});
+
+test("nothing is applied when there is nothing stored, or the URL already wins", async () => {
+  const empty = [];
+  const none = blockedWindow({}, { wispcraft: fakeClient(empty) });
+  store(none);
+  await none.__wispStorage.ready;
+  assert.equal(empty.length, 0, "no stored relay, no switch");
+
+  const forced = [];
+  const url = blockedWindow(
+    { wispcraft_wispurl: SAVED },
+    { wispcraft: fakeClient(forced), location: { search: "?wisp=wss://from-url.example/wisp/" } },
+  );
+  store(url);
+  await url.__wispStorage.ready;
+  assert.equal(forced.length, 0, "a ?wisp= in the page wins over storage, as it does in the bundle");
+});
+
+test("a normal browser never touches the relay", async () => {
+  const calls = [];
+  const real = memoryStorage();
+  real.setItem("wispcraft_wispurl", SAVED);
+  const window = store({ localStorage: real, wispcraft: fakeClient(calls) });
+  await window.__wispStorage.ready;
+
+  assert.equal(window.__wispStorage.blocked, false, "nothing was replaced");
+  assert.equal(calls.length, 0, "the bundle read the relay itself; there is nothing to restore");
+});
+
+test("a page's own memory store is adopted, not mistaken for working storage", async () => {
+  /* play.html installs one of these before the bundle loads, so the write probe passes on it; left
+     alone, the relay the player chose is gone on the next load, which is the bug this closes */
+  const page = pageMemoryStore({ wispcraft_pinned_java: "minemen.club" });
+  const calls = [];
+  const window = { localStorage: page, indexedDB: fakeIndexedDB({ wispcraft_wispurl: SAVED }), wispcraft: fakeClient(calls) };
+  store(window);
+
+  assert.equal(window.__wispStorage.blocked, true, "the page's store is replaced with a persistent one");
+  assert.equal(window.__wispStorage.why, "the page replaced localStorage");
+  assert.notEqual(window.localStorage, page, "the shim took its place");
+  assert.equal(window.localStorage.getItem("wispcraft_pinned_java"), "minemen.club",
+    "what the page already held is carried over");
+
+  await window.__wispStorage.ready;
+  assert.equal(calls.length, 1, "and the stored relay is applied once the copy is read back");
+  assert.equal(calls[0].url, SAVED);
 });
 
 test("the bundle carries the exact same block, at the top", () => {

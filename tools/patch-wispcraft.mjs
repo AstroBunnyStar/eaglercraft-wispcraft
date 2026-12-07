@@ -1752,16 +1752,50 @@ function launcherStorageBlock() {
   return null;
 }
 const storageBlock = launcherStorageBlock();
+/* The block is replaced in place, not just appended when absent: editing the launcher's copy (a new
+   line inside it) used to leave the old copy behind and prepend a second one, so the bundle ran the
+   shim twice - and the second run sees the storage the first one installed, calls it healthy and
+   overwrites __wispStorage with blocked:false, which is the IndexedDB wait the game page needs. */
+function storageSpans(source) {
+  const spans = [];
+  let at = 0;
+  for (;;) {
+    const from = source.indexOf(STORE_BEGIN, at);
+    if (from < 0) break;
+    const to = source.indexOf(STORE_END, from);
+    if (to < 0) break;
+    spans.push([from, to + STORE_END.length]);
+    at = to + STORE_END.length;
+  }
+  return spans;
+}
+const spans = storageSpans(js);
 if (!storageBlock) {
   fatal = "storage patch: index.html carries no <storage-fallback> block to copy";
-} else if (js.startsWith(storageBlock)) {
-  lines.push("[ok]   storage fallback is at the top of the bundle");
-} else if (js.includes(storageBlock)) {
-  lines.push("[ok]   storage fallback is in the bundle, not at the top (left as it is)");
-} else {
+} else if (spans.length === 0) {
   js = storageBlock + "\n" + js;
   changed++;
   lines.push("[fix]  storage fallback prepended to the bundle (copied from index.html)");
+} else {
+  const current = js.slice(spans[0][0], spans[0][1]);
+  if (current === storageBlock && spans.length === 1) {
+    lines.push("[ok]   storage fallback is the launcher's current block, once");
+  } else {
+    /* the first copy keeps its place; any later copies are dropped */
+    let next = js.slice(0, spans[0][0]) + storageBlock + js.slice(spans[0][1]);
+    for (let i = spans.length - 1; i >= 1; i--) {
+      const shift = storageBlock.length - (spans[0][1] - spans[0][0]);
+      const from = spans[i][0] + shift;
+      const to = spans[i][1] + shift;
+      next = next.slice(0, from) + next.slice(to);
+    }
+    js = next;
+    changed++;
+    lines.push(
+      `[fix]  storage fallback replaced with the launcher's current block` +
+        (spans.length > 1 ? ` (${spans.length - 1} stale copy/copies dropped)` : ""),
+    );
+  }
 }
 
 // ---------------------------------------------------------------- validate before writing
