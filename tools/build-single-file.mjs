@@ -289,9 +289,17 @@ const pickerMarkup = between("<!-- <picker> -->", "<!-- </picker> -->");
 const launcherScripts = [...launcher.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1])
   /* the compatibility pre-flight stays on the launcher page: the built page is the game page and
      already carries the fuller <wisp-compat> check, so inlining it would ask the question twice */
-  .filter((script) => !script.includes("/* <compat-preflight> */"));
-if (launcherScripts.length !== 2) {
-  fail(`index.html should hold the relay probe and the launch controller, found ${launcherScripts.length} other inline script(s)`);
+  .filter((script) => !script.includes("/* <compat-preflight> */"))
+  /* and so does the storage fallback: tools/patch-wispcraft.mjs copies that exact block to the top of
+     the bundle, which is inlined before these scripts, so the built page already has it. A second
+     copy would run against the shim the first one installed, read a working storage and overwrite
+     __wispStorage with blocked:false - which is the IndexedDB wait the launcher needs. */
+  .filter((script) => !script.includes("/* <storage-fallback> */"));
+if (launcherScripts.length !== 3) {
+  fail(
+    `index.html should hold the device profile, the relay probe and the launch controller, ` +
+      `found ${launcherScripts.length} other inline script(s)`,
+  );
 }
 for (const script of launcherScripts) {
   if (/<\/script/i.test(script)) fail("a launcher script holds a </script sequence, so it cannot be inlined");
@@ -351,6 +359,10 @@ if (count(out, 'id="picksay"') !== 1) fail("the picker's own markup did not come
 if (count(out, "window.__eaglerSingleFileHandoff = function") !== 1) fail("the hand-off gate did not land exactly once");
 if (!out.includes("window.WispRelays") || !out.includes("installRow(host)")) {
   fail("the launcher scripts did not land in the page");
+}
+if (!out.includes("window.WispDevice")) fail("the device profile did not land in the page");
+if (count(out, "/* <storage-fallback> */") !== 1) {
+  fail("the storage fallback should be in the page exactly once, inside the inlined bundle");
 }
 
 const bytes = Buffer.from(out, "utf8");

@@ -137,6 +137,9 @@ function load(options = {}) {
   /* the launcher reads the browser's own link estimate; a sandbox without it is the Firefox/Safari
      case, where every budget stays exactly as measured on a fast link */
   if (options.connection) sandbox.navigator = { connection: options.connection };
+  /* the launcher's device profile cuts the sweep on a phone or a 4 GB machine; a sandbox without one
+     is the desktop case */
+  if (options.device) sandbox.window.WispDevice = options.device;
   vm.createContext(sandbox);
   vm.runInContext(SOURCE, sandbox, { filename: "index.html" });
   const relays = sandbox.window.WispRelays;
@@ -565,6 +568,11 @@ test("a metered or 2G link opens fewer sockets at once", () => {
     "save-data asks for the smaller wave");
   assert.equal(load({ connection: { effectiveType: "2g" } }).probeCap(), 3, "2G gets the smaller wave");
   assert.equal(load({ connection: { effectiveType: "slow-2g" } }).probeCap(), 3, "and so does slow-2g");
+
+  assert.equal(load({ device: { small: true }, connection: { rtt: 50, effectiveType: "4g" } }).probeCap(), 3,
+    "a phone or a 4 GB machine gets the smaller wave even on Wi-Fi");
+  assert.equal(load({ device: { small: false }, connection: { rtt: 50, effectiveType: "4g" } }).probeCap(),
+    fast.probeLimit, "a desktop profile keeps the measured wave");
 });
 
 test("a relay that closes the row's stream reports no answer", async () => {

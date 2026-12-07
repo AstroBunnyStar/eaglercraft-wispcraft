@@ -1465,3 +1465,82 @@ token with a renewal and a live token without one): the three texts above render
 was enabled only for the record with a renewal, the panel refreshed it on each open, and clicking
 Renew sent the stored token to Microsoft, drew Microsoft's refusal in the status line and asked for
 no code. Neither the record nor the token came from a real account.
+
+## Small devices and browsers that refuse storage (2026-12-07)
+
+Taken from the HBWMC client (`skiingbeast2025/lunamix-eaglercraft`, `downloads/hbwmc.html`,
+84,570,934 bytes) after reading its launcher: it ships **device profiles** and a **storage fallback**,
+and those two are the parts of it that this client did not have. What did *not* come across is in the
+last section.
+
+### A device profile, and the launcher's work it cuts (`index.html`)
+
+`window.WispDevice` names the machine the way that launcher does - `desktop`, `desktop-low`,
+`mobile`, `mobile-low` - from `userAgent`, `maxTouchPoints`, `deviceMemory` and the pointer media
+queries. iPadOS is the case that needs care: Safari there asks for the desktop site and reports
+`Macintosh`, so `/Macintosh/` **with more than one touch point** is an iPad, not a computer. A touch
+laptop (coarse and fine pointers, a large screen) stays desktop. `?device=desktop-low` and the like
+force a profile, and an unknown value changes nothing.
+
+The client is one wasm build for everybody, so unlike HBWMC there is no lite client to serve. What a
+phone or a ≤4 GB machine is spared is the launcher's own work: `probeCap()` already opened three
+relay sockets instead of eight on a metered link, and it now does the same for `WispDevice.small`,
+because the sockets cost a phone battery and main-thread time rather than data. The picker names the
+profile it chose (`?servers=1`):
+
+```
+Choose a server - the relay is the one in Wisp Settings. (phone or tablet · 4 GB RAM, ?device= to change)
+```
+
+### Storage that a locked-down browser will not hand over (`index.html`, `wispcraft.js`)
+
+A managed school or work profile, Safari with every cookie blocked, or any page that hosts the client
+in a sandboxed iframe answers a `localStorage` access with a `SecurityError`. The bundle reads
+`localStorage.wispcraft_wispurl` while it is still loading, so one throw used to be a blank page
+instead of a game. The `<storage-fallback>` block in `index.html` probes storage once with a write; if
+that fails it
+
+- installs a memory `Storage` (`getItem`/`setItem`/`removeItem`/`clear`/`key`/`length`) as
+  `window.localStorage`, so every reader in the launcher *and* the bundle keeps working;
+- mirrors each write into IndexedDB (`wispcraft_storage`, store `kv`) where IndexedDB is reachable,
+  and reads it back on the next load, so the relay, the account list and the server pick survive a
+  reload even though the browser refuses storage;
+- caps that read at 400 ms and lets the launch wait for it (250 ms cap) before it reads the relay or
+  the account list - without that the launch would spend the player's relay choice and the sign-in
+  pre-flight would think nobody is signed in.
+
+A browser whose storage works is left completely alone: nothing is wrapped and no database is opened.
+`tools/patch-wispcraft.mjs` (patch 27) copies this exact block to the top of `wispcraft.js`, because
+the game page loads the bundle directly and the block has to run before it; `--check` fails if the
+copy is missing, so a bundle update cannot quietly reintroduce the blank page.
+
+Measured 2026-12-07 in headless Chrome (`--headless=new`, local pages, CDP, no throttling flags
+needed) - three documents:
+
+| document | storage | result |
+| --- | --- | --- |
+| `index.html?servers=1` | working | `__wispStorage.blocked` false, profile `desktop · 16 GB RAM`, `probeCap()` 8, picker renders, no exceptions |
+| `index.html?servers=1` | every access throws `SecurityError` | `blocked` true, `why` `SecurityError`, `setItem`/`getItem` round trip works, picker renders, hint and profile as above, no exceptions |
+| a page loading `wispcraft.js` | every access throws `SecurityError` | the bundle initialises (`window.wispcraft` present) and picks the default relay; no exceptions |
+
+`node --test` covers the profile matrix (iPhone, iPad in desktop mode, Mac Safari, Chrome desktop
+with 4 GB and 16 GB, a touch laptop, `?device=` forced and unknown) and the three storage cases in a
+vm, and asserts the bundle's copy of the block is byte-identical to the launcher's. The phone and
+iPad *hardware* was not exercised - the user agents and reports were synthetic; the small-device
+sweep was checked through `probeCap()` in the same vm, not by loading the page on a phone.
+
+### What did not come across
+
+- **The lite wasm client.** HBWMC's biggest device win is a separate `classes-lite.wasm` (no shader
+  packs, ~4 MB less Wasm, ~25 MB less on Safari) chosen per profile, plus mesh-worker counts and a
+  pixel-ratio cap read by its own wasm build. None of that exists in the EaglercraftX build this
+  repo ships, and it cannot be bolted on from the launcher.
+- **The crash journal and the step-down.** Their launcher records the session in `localStorage`,
+  notices when the OS ended a tab that was booting or playing, and drops the next launch one profile.
+  This page hands the tab to `play.html` and never sees it again, so the observation has nowhere to
+  live without a second writer in the 43 MB page; not done.
+- **Per-connect relay fallback.** Their `connect_tcp` walks four relays when one fails. This client
+  already rotates through the launcher's stored list (patch 23) and repairs the multiplexor (patch
+  7), so nothing was taken from there.
+- **Preload tuning for WebKit.** It skips `<link rel=preload>` for the wasm on iOS because WebKit
+  fetches the file twice. This launcher preloads nothing, so there is nothing to skip.

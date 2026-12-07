@@ -4,6 +4,159 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Eaglercraft 26.3</title>
+<script>
+/* <storage-fallback> */
+/* A browser can refuse storage outright: a managed school or work profile, Safari with every cookie
+   blocked, or a host page that puts the client in a sandboxed iframe answer a localStorage access
+   with a SecurityError. The client reads wispcraft_wispurl while it is still loading and every
+   setting after that goes through the same object, so one throw is a blank page instead of a game.
+   This probes once and, only when the probe fails, installs a memory Storage in its place; where
+   IndexedDB is reachable - not the sandboxed-iframe case - every write is mirrored there, so a reload
+   still has the relay, the account list and the server pick. A browser whose storage works is left
+   completely alone: nothing is wrapped and no database is opened. tools/patch-wispcraft.mjs copies
+   this exact block to the top of the bundle, so this is the only copy to edit. */
+(function () {
+  "use strict";
+  var state = { blocked: false, why: "", ready: null };
+  var probe = "__wisp_storage_probe__", works = false;
+  try {
+    window.localStorage.setItem(probe, "1");
+    window.localStorage.removeItem(probe);
+    works = true;
+  } catch (e) {
+    state.why = String((e && (e.name || e.message)) || "blocked");
+  }
+  if (works) {
+    state.ready = Promise.resolve(false);
+    try { window.__wispStorage = state; } catch (e) {}
+    return;
+  }
+  var memory = {}, order = [];
+  function held(key) { return Object.prototype.hasOwnProperty.call(memory, key); }
+  var api = {
+    getItem: function (key) { key = String(key); return held(key) ? memory[key] : null; },
+    setItem: function (key, value) {
+      key = String(key); value = String(value);
+      if (!held(key)) order.push(key);
+      memory[key] = value;
+      mirror(key, value);
+    },
+    removeItem: function (key) {
+      key = String(key);
+      if (!held(key)) return;
+      delete memory[key];
+      var at = order.indexOf(key);
+      if (at >= 0) order.splice(at, 1);
+      mirror(key, null);
+    },
+    clear: function () {
+      for (var i = 0; i < order.length; i++) mirror(order[i], null);
+      order.length = 0;
+      for (var key in memory) if (held(key)) delete memory[key];
+    },
+    key: function (index) { return order[index] || null; }
+  };
+  Object.defineProperty(api, "length", { get: function () { return order.length; } });
+  var db = null;
+  function mirror(key, value) {
+    if (!db) return;
+    try {
+      var rows = db.transaction("kv", "readwrite").objectStore("kv");
+      if (value === null) rows.delete(key); else rows.put(value, key);
+    } catch (e) {}
+  }
+  try { Object.defineProperty(window, "localStorage", { configurable: true, get: function () { return api; } }); }
+  catch (e) { try { window.localStorage = api; } catch (ignored) {} }
+  state.blocked = true;
+  state.ready = new Promise(function (resolve) {
+    var settled = false;
+    function finish() { if (!settled) { settled = true; resolve(true); } }
+    /* a browser that never answers must not hold the launch */
+    setTimeout(finish, 400);
+    try {
+      if (!window.indexedDB) return finish();
+      var open = window.indexedDB.open("wispcraft_storage", 1);
+      open.onupgradeneeded = function () { try { open.result.createObjectStore("kv"); } catch (e) {} };
+      open.onerror = finish;
+      open.onblocked = finish;
+      open.onsuccess = function () {
+        db = open.result;
+        try {
+          var cursor = db.transaction("kv", "readonly").objectStore("kv").openCursor();
+          cursor.onsuccess = function () {
+            var row = cursor.result;
+            if (!row) return finish();
+            var key = String(row.key);
+            /* a value this session already wrote is newer than the stored one */
+            if (!held(key)) { order.push(key); memory[key] = String(row.value); }
+            row.continue();
+          };
+          cursor.onerror = finish;
+        } catch (e) { finish(); }
+      };
+    } catch (e) { finish(); }
+  });
+  try { window.__wispStorage = state; } catch (e) {}
+})();
+/* </storage-fallback> */
+</script>
+<script>
+/* <device-profile> */
+/* Which device this page is running on, in the four profiles the HBWMC launcher names (desktop,
+   desktop-low, mobile, mobile-low), and the two places this page spends less because of it. The
+   client is one wasm build for everybody - that launcher ships a separate lite build for a 4 GB
+   machine or a phone, which this repo cannot - so what a small device is spared here is the
+   launcher's own work: the relay sweep opens three sockets at a time instead of eight, and the
+   picker names the profile it chose, so a player who knows better can force one with
+   ?device=desktop-low and the like. iPadOS is recognised by its touch points as well as by its
+   name, because Safari there reports a Macintosh user agent: /Macintosh/ with more than one touch
+   point is an iPad, not a computer. */
+(function () {
+  "use strict";
+  var nav = window.navigator || {};
+  var ua = String(nav.userAgent || "");
+  var touch = Number(nav.maxTouchPoints) || 0;
+  var memory = Number(nav.deviceMemory) || 0;
+  var search = String((window.location && window.location.search) || "");
+  function media(query) {
+    try { return !!(window.matchMedia && window.matchMedia(query).matches); } catch (e) { return false; }
+  }
+  var ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && touch > 1);
+  var short = 0;
+  try { short = Math.min(window.screen.width, window.screen.height) || 0; } catch (e) {}
+  var touchOnly = touch > 0 && media("(pointer: coarse)") && !media("(any-pointer: fine)");
+  var reasons = [];
+  if (ios) reasons.push("iOS, where every browser runs Safari's engine");
+  else if (/Android/.test(ua)) reasons.push("Android");
+  else if (/Mobi/.test(ua)) reasons.push("a mobile browser");
+  else if (touchOnly && short > 0 && short <= 1024) reasons.push("a touch screen");
+  var mobile = reasons.length > 0;
+  /* Chromium rounds deviceMemory to a power of two, so 4 covers the 3-6 GB machines; Safari and
+     Firefox report nothing and stay desktop, as that launcher leaves them */
+  var low = memory > 0 && memory <= 4;
+  var id = mobile ? (low ? "mobile-low" : "mobile") : (low ? "desktop-low" : "desktop");
+  var webkit = ios || (/AppleWebKit\//.test(ua) && !/(Chrome|Chromium|Edg|OPR|Firefox|CriOS|FxiOS)\//.test(ua));
+  var asked = (search.match(/[?&]device=([a-z-]+)/) || [])[1] || "";
+  var forced = /^(desktop|desktop-low|mobile|mobile-low)$/.test(asked);
+  if (forced) {
+    id = asked;
+    reasons = ["forced by ?device=" + asked];
+  }
+  window.WispDevice = {
+    id: id,
+    mobile: mobile,
+    lowMemory: low,
+    webkit: webkit,
+    /* the launcher's own work is cut for these two: a phone pays for a socket the way a metered link does */
+    small: mobile || low,
+    forced: forced,
+    memoryGb: memory,
+    reasons: reasons,
+    text: (mobile ? "phone or tablet" : "computer") + (memory > 0 ? " \u00b7 " + memory + " GB RAM" : "")
+  };
+})();
+/* </device-profile> */
+</script>
 <style>
   html,body{margin:0;height:100%;background:#000;overflow:hidden}
   body{
@@ -646,10 +799,13 @@ window.WispRelays = (function () {
   var PROBE_LIMIT = 8;
 
   /* On a metered or 2G link a wave of eight relays - two sockets each - is a burst the link pays for
-     before the game has downloaded a byte, so those links get three. Wi-Fi and 4G keep the measured
-     eight; probeLimit stays the number a fast link uses. */
+     before the game has downloaded a byte, so those links get three. A phone or a 4 GB machine is
+     the same case for a different reason (WispDevice, above): the sockets cost it battery and main
+     thread time, not data. Wi-Fi on a desktop keeps the measured eight; probeLimit stays the number a
+     fast link uses. */
   function probeCap() {
-    return connectionInfo().metered ? 3 : PROBE_LIMIT;
+    var small = !!(window.WispDevice && window.WispDevice.small);
+    return connectionInfo().metered || small ? 3 : PROBE_LIMIT;
   }
 
   /* Runs LIST through probe() at most PROBE_LIMIT at a time. `onResult(index, result)` sees each
@@ -1445,8 +1601,24 @@ window.WispRelays = (function () {
   function forget() { try { localStorage.removeItem(VERDICT); } catch (e) {} }
 
 
+  /* The storage shim in <head> answers synchronously, but a browser that refused localStorage keeps
+     its values in IndexedDB, and that copy is read asynchronously: the relay and the account list
+     have to be back before this page reads either, or the launch spends the player's choice and the
+     sign-in pre-flight thinks nobody is signed in. The wait is capped, so a browser that never
+     answers is not held here. */
+  function afterStorage(fn) {
+    var store = window.__wispStorage;
+    if (!store || !store.ready || typeof store.ready.then !== "function") return fn();
+    var ran = false;
+    function once() { if (ran) return; ran = true; fn(); }
+    try { store.ready.then(once, once); } catch (e) { once(); }
+    setTimeout(once, 250);
+  }
+
+  afterStorage(function () {
   if (hold && showPicker()) {
-    say("Choose a server - the relay is the one in Wisp Settings.");
+    say("Choose a server - the relay is the one in Wisp Settings." +
+      (window.WispDevice ? " (" + window.WispDevice.text + ", ?device= to change)" : ""));
   }
   stop = setTimeout(go, 9000);
   setTimeout(function () {
@@ -1472,6 +1644,7 @@ window.WispRelays = (function () {
       });
     }).catch(go);
   } catch (e) { go(); }
+  });
 })();
 </script>
 </body>
