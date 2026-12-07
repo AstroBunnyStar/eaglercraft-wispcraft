@@ -1730,6 +1730,40 @@ if (js.includes("E.value=window.wispcraft.wispUrl")) {
   }
 }
 
+// ---------------------------------------------------------------- patch 27: storage fallback
+/* A browser that refuses localStorage - a managed school or work profile, Safari with every cookie
+   blocked, a sandboxed iframe - throws the bundle out of its own startup, because the first thing it
+   reads is `localStorage.wispcraft_wispurl`. The launcher already carries the shim that turns that
+   into a memory Storage (and an IndexedDB copy where one is reachable); the game page loads the
+   bundle directly, so the block has to precede it there too. It is copied verbatim out of index.html
+   rather than reimplemented, so there is one copy to edit and the two cannot drift. */
+const STORE_BEGIN = "/* <storage-fallback> */";
+const STORE_END = "/* </storage-fallback> */";
+function launcherStorageBlock() {
+  const candidates = [path.join(path.dirname(file), "index.html"), path.resolve("index.html")];
+  for (const candidate of candidates) {
+    try {
+      const html = fs.readFileSync(candidate, "utf8");
+      const at = html.indexOf(STORE_BEGIN);
+      const end = html.indexOf(STORE_END, at);
+      if (at >= 0 && end > at) return html.slice(at, end + STORE_END.length);
+    } catch (err) { /* try the next location */ }
+  }
+  return null;
+}
+const storageBlock = launcherStorageBlock();
+if (!storageBlock) {
+  fatal = "storage patch: index.html carries no <storage-fallback> block to copy";
+} else if (js.startsWith(storageBlock)) {
+  lines.push("[ok]   storage fallback is at the top of the bundle");
+} else if (js.includes(storageBlock)) {
+  lines.push("[ok]   storage fallback is in the bundle, not at the top (left as it is)");
+} else {
+  js = storageBlock + "\n" + js;
+  changed++;
+  lines.push("[fix]  storage fallback prepended to the bundle (copied from index.html)");
+}
+
 // ---------------------------------------------------------------- validate before writing
 if (!fatal && changed) {
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wispcraft-patch-")), "check.js");

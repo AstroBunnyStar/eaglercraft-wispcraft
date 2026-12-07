@@ -1,3 +1,97 @@
+/* <storage-fallback> */
+/* A browser can refuse storage outright: a managed school or work profile, Safari with every cookie
+   blocked, or a host page that puts the client in a sandboxed iframe answer a localStorage access
+   with a SecurityError. The client reads wispcraft_wispurl while it is still loading and every
+   setting after that goes through the same object, so one throw is a blank page instead of a game.
+   This probes once and, only when the probe fails, installs a memory Storage in its place; where
+   IndexedDB is reachable - not the sandboxed-iframe case - every write is mirrored there, so a reload
+   still has the relay, the account list and the server pick. A browser whose storage works is left
+   completely alone: nothing is wrapped and no database is opened. tools/patch-wispcraft.mjs copies
+   this exact block to the top of the bundle, so this is the only copy to edit. */
+(function () {
+  "use strict";
+  var state = { blocked: false, why: "", ready: null };
+  var probe = "__wisp_storage_probe__", works = false;
+  try {
+    window.localStorage.setItem(probe, "1");
+    window.localStorage.removeItem(probe);
+    works = true;
+  } catch (e) {
+    state.why = String((e && (e.name || e.message)) || "blocked");
+  }
+  if (works) {
+    state.ready = Promise.resolve(false);
+    try { window.__wispStorage = state; } catch (e) {}
+    return;
+  }
+  var memory = {}, order = [];
+  function held(key) { return Object.prototype.hasOwnProperty.call(memory, key); }
+  var api = {
+    getItem: function (key) { key = String(key); return held(key) ? memory[key] : null; },
+    setItem: function (key, value) {
+      key = String(key); value = String(value);
+      if (!held(key)) order.push(key);
+      memory[key] = value;
+      mirror(key, value);
+    },
+    removeItem: function (key) {
+      key = String(key);
+      if (!held(key)) return;
+      delete memory[key];
+      var at = order.indexOf(key);
+      if (at >= 0) order.splice(at, 1);
+      mirror(key, null);
+    },
+    clear: function () {
+      for (var i = 0; i < order.length; i++) mirror(order[i], null);
+      order.length = 0;
+      for (var key in memory) if (held(key)) delete memory[key];
+    },
+    key: function (index) { return order[index] || null; }
+  };
+  Object.defineProperty(api, "length", { get: function () { return order.length; } });
+  var db = null;
+  function mirror(key, value) {
+    if (!db) return;
+    try {
+      var rows = db.transaction("kv", "readwrite").objectStore("kv");
+      if (value === null) rows.delete(key); else rows.put(value, key);
+    } catch (e) {}
+  }
+  try { Object.defineProperty(window, "localStorage", { configurable: true, get: function () { return api; } }); }
+  catch (e) { try { window.localStorage = api; } catch (ignored) {} }
+  state.blocked = true;
+  state.ready = new Promise(function (resolve) {
+    var settled = false;
+    function finish() { if (!settled) { settled = true; resolve(true); } }
+    /* a browser that never answers must not hold the launch */
+    setTimeout(finish, 400);
+    try {
+      if (!window.indexedDB) return finish();
+      var open = window.indexedDB.open("wispcraft_storage", 1);
+      open.onupgradeneeded = function () { try { open.result.createObjectStore("kv"); } catch (e) {} };
+      open.onerror = finish;
+      open.onblocked = finish;
+      open.onsuccess = function () {
+        db = open.result;
+        try {
+          var cursor = db.transaction("kv", "readonly").objectStore("kv").openCursor();
+          cursor.onsuccess = function () {
+            var row = cursor.result;
+            if (!row) return finish();
+            var key = String(row.key);
+            /* a value this session already wrote is newer than the stored one */
+            if (!held(key)) { order.push(key); memory[key] = String(row.value); }
+            row.continue();
+          };
+          cursor.onerror = finish;
+        } catch (e) { finish(); }
+      };
+    } catch (e) { finish(); }
+  });
+  try { window.__wispStorage = state; } catch (e) {}
+})();
+/* </storage-fallback> */
 /* wispcraft patch 18: the wasm worker reads globalThis.wispcraft.authstore for the join. */
 (function(){
   var RealWorker = window.Worker;
