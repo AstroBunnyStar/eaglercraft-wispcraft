@@ -96,6 +96,9 @@ function contract() {
        game page, reached from the launcher, after the row went in */
     ["pick is written before the hand-off", /installRow\(host\)/.test(html) && /location\.replace\([^;]*\bGAME\b/.test(html)],
     ["the first directory row is BlocksMC", /name: "BlocksMC", host: "blocksmc\.com"/.test(html)],
+    /* the directory may hold a server this client cannot join, but it must not offer it as Play */
+    ["an unjoinable row has no Play", !html.includes("joinable: false") ||
+      (html.includes('? "Cannot join" : "Play"') && html.includes("play.disabled = true"))],
     ["launcher and client share one database", !!databaseName(html) && databaseName(html) === databaseName(page)],
     ["play.html carries the srv hook", page.includes("proto.__wispcraftSrv = 1;")],
   ];

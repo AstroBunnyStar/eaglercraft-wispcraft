@@ -26,6 +26,9 @@
   .servers button{background:#131d0e;border:1px solid #33501f;border-radius:4px;color:#9fe36a;
     font:inherit;font-size:.74rem;padding:6px 9px;cursor:pointer;white-space:nowrap}
   .servers button:hover{background:#1b2a12;border-color:#4f7f33}
+  /* a row this client cannot join keeps its button, disabled: the address is still the one to copy */
+  .servers button:disabled{color:#5d6d57;border-color:#243021;background:#0c120c;cursor:default}
+  .servers button:disabled:hover{background:#0c120c;border-color:#243021}
   .row{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid #141c0f}
   .row .who{flex:1;min-width:0}
   .row .name{color:#cfe3c6;font-size:.78rem}
@@ -268,6 +271,39 @@ window.WispRelays = (function () {
   var TEST_REQUEST = "GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
   var CONTINUE = 0x03, DATA = 0x02, CLOSE = 0x04;
 
+  /* ---- links that are not a fast home connection -------------------------------------------------
+     Every budget below was tuned on a ~30 ms link. A probe is not one round trip: the socket
+     handshake, the greeting, the CONNECT, the upstream connect and the request each cost one, so a
+     satellite or congested mobile link (300-600 ms RTT) spends several seconds on a chain the fixed
+     3.5 s budget cut off - a healthy relay read as dead, on every launch, on exactly the links that
+     cannot afford the whole-list sweep that followed. The browser's own estimate is used where it
+     exists (Chromium and Android report it); where it does not, these budgets stay exactly as they
+     were measured, because those engines give nothing to scale by. */
+  var CONN_BUDGET_CAP = 15000;
+
+  function connectionInfo() {
+    var c = null;
+    try {
+      if (typeof navigator !== "undefined") {
+        c = navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+      }
+    } catch (e) { c = null; }
+    if (!c) return { rtt: 0, metered: false, type: "" };
+    var type = String(c.effectiveType || ""), saveData = !!c.saveData;
+    var rtt = typeof c.rtt === "number" && isFinite(c.rtt) && c.rtt > 0 ? c.rtt : 0;
+    /* saveData is the player asking not to spend data; 2G is the same answer measured */
+    return { rtt: rtt, metered: saveData || type === "slow-2g" || type === "2g", type: type };
+  }
+
+  /* A 300 ms link needs three times the budget a 30 ms one does; below 100 ms nothing changes. The
+     scale stops at three and the result at CONN_BUDGET_CAP, so one dead relay still cannot hold a
+     launch the way the old unbounded retry chain could. */
+  function timeBudget(ms) {
+    var rtt = connectionInfo().rtt;
+    if (!rtt || rtt <= 100) return ms;
+    return Math.min(Math.round(ms * Math.min(3, rtt / 100)), CONN_BUDGET_CAP);
+  }
+
   /* Sign-in pre-flight. Microsoft sign-in is a TLS stream the client sends *through the relay*,
      so a relay whose egress cannot complete that handshake leaves the player looking at
      `hyper ... tls handshake eof` with no device code at all - a failure the plain-HTTP check
@@ -326,7 +362,7 @@ window.WispRelays = (function () {
         try { if (ws && ws.readyState === 1) ws.close(); } catch (e) {}
         resolve({ url: target, ok: ok, ms: Date.now() - started });
       }
-      timer = setTimeout(function () { finish(false); }, timeout || 3500);
+      timer = setTimeout(function () { finish(false); }, timeBudget(timeout || 3500));
       try { ws = new WebSocket(target); } catch (e) { finish(false); return; }
       ws.binaryType = "arraybuffer";
       ws.onopen = function () { if (done) { try { ws.close(); } catch (e) {} } };
@@ -401,7 +437,7 @@ window.WispRelays = (function () {
         }
         try { ws.send(connect); ws.send(request); } catch (e) { finish(false); }
       }
-      timer = setTimeout(function () { finish(false); }, timeout || 3500);
+      timer = setTimeout(function () { finish(false); }, timeBudget(timeout || 3500));
       try { ws = new WebSocket(target); } catch (e) { finish(false); return; }
       ws.binaryType = "arraybuffer";
       /* a relay that opens and never greets is broken: the greeting is mandatory */
@@ -501,7 +537,7 @@ window.WispRelays = (function () {
         try { if (ws && ws.readyState === 1) ws.close(); } catch (e) {}
         resolve({ url: target, host: host, port: port, ok: ok, ms: Date.now() - started, status: status || null });
       }
-      timer = setTimeout(function () { finish(false); }, timeout || 3500);
+      timer = setTimeout(function () { finish(false); }, timeBudget(timeout || 3500));
       try { ws = new WebSocket(target); } catch (e) { finish(false); return; }
       ws.binaryType = "arraybuffer";
       ws.onopen = function () { if (done) { try { ws.close(); } catch (e) {} } };
@@ -561,9 +597,9 @@ window.WispRelays = (function () {
       /* Both streams open at once: run in sequence and the sign-in test inherits a budget already
          spent by the traffic test, which marked healthy relays as unable to sign in. The sign-in
          test gets the larger budget because a slow relay still answers in ~3 s. */
-      var budget = Math.max(timeout || 3500, 5000);
+      var spend = Math.max(timeout || 3500, 5000);
       var traffic = probeTraffic(target, timeout);
-      var signin = probeSignIn(target, budget);
+      var signin = probeSignIn(target, spend);
       traffic.then(function (t) {
         /* A silent answer is retried once before the relay is called unusable: in repeated sweeps
            the same relays dropped in and out of "cannot proxy" while their neighbours stayed
@@ -572,7 +608,7 @@ window.WispRelays = (function () {
         /* a refused HTTP stream says nothing about Minecraft traffic, so the fallback starts with
            the retry rather than after it - the two run together and only a relay that answers
            neither is unusable */
-        var mc = t.ok ? null : probeMinecraft(target, budget);
+        var mc = t.ok ? null : probeMinecraft(target, spend);
         again.then(function (retry) {
           var carried = !!t.ok || !!(retry && retry.ok);
           var ms = t.ok ? t.ms : (retry && retry.ok ? retry.ms : t.ms);
@@ -609,6 +645,13 @@ window.WispRelays = (function () {
      before the game stays a first-wave wait, not a whole-list one. */
   var PROBE_LIMIT = 8;
 
+  /* On a metered or 2G link a wave of eight relays - two sockets each - is a burst the link pays for
+     before the game has downloaded a byte, so those links get three. Wi-Fi and 4G keep the measured
+     eight; probeLimit stays the number a fast link uses. */
+  function probeCap() {
+    return connectionInfo().metered ? 3 : PROBE_LIMIT;
+  }
+
   /* Runs LIST through probe() at most PROBE_LIMIT at a time. `onResult(index, result)` sees each
      settled probe with its place in LIST; `onDone()` runs once the list is exhausted. The returned
      stop() ends the run - a launch that already has its relay does not open the rest of the list,
@@ -625,7 +668,7 @@ window.WispRelays = (function () {
     }
     function pump() {
       if (stopped) return;
-      while (active < PROBE_LIMIT && next < LIST.length) start(next++);
+      while (active < probeCap() && next < LIST.length) start(next++);
       if (next >= LIST.length && active === 0) { stopped = true; onDone(); }
     }
     pump();
@@ -658,7 +701,7 @@ window.WispRelays = (function () {
       }
       /* the same backstop probeAll uses: one relay that never settles must not stall the launch, and
          it does not grow with the pool, because the launch gives up on the same budget as before */
-      backstop = setTimeout(finish, Math.max(t + 500, 11000));
+      backstop = setTimeout(finish, Math.max(timeBudget(t) + 500, 11000));
       pool = sweep(t, function (i, r) {
         out[i] = r;
         if (!timer && r.ok && (!needsSignin || r.signin)) timer = setTimeout(finish, g);
@@ -682,8 +725,8 @@ window.WispRelays = (function () {
          and a failed handshake is retried after that - and resolving early drops relays from the
          list. The pool draws the list PROBE_LIMIT at a time, so the deadline covers one such wave
          per PROBE_LIMIT relays; a single wave's budget would cut the tail off a full sweep. */
-      var wave = Math.max(t + 500, 11000);
-      backstop = setTimeout(finish, wave * Math.ceil(LIST.length / PROBE_LIMIT));
+      var wave = Math.max(timeBudget(t) + 500, 11000);
+      backstop = setTimeout(finish, wave * Math.ceil(LIST.length / probeCap()));
       sweep(t, function (i, r) { out[i] = r; }, finish);
     });
   }
@@ -695,6 +738,7 @@ window.WispRelays = (function () {
            probeMinecraft: probeMinecraft, probeServer: probeServer,
            mcHost: MC_HOST, mcPort: MC_PORT, mcStatus: statusRequest,
            probeAll: probeAll, probeBest: probeBest, probeLimit: PROBE_LIMIT, signinHost: SIGNIN_HOST,
+           probeCap: probeCap, timeBudget: timeBudget, linkInfo: connectionInfo,
            signinHello: helloBytes, tlsVerdict: tlsVerdict };
 })();
 /* </relay-probe> */
@@ -727,7 +771,7 @@ window.WispRelays = (function () {
     { name: "BlocksMC", host: "blocksmc.com", note: "1.8-1.21 network, no account needed" },
     { name: "Minemen Club", host: "minemen.club", note: "PvP practice, SRV to geo host" },
     { name: "Hypixel", host: "hypixel.net", note: "needs a signed-in Microsoft account" },
-    { name: "CubeCraft", host: "play.cubecraft.net", note: "Java 1.21.8+ only - this client cannot join" },
+    { name: "CubeCraft", host: "play.cubecraft.net", note: "Java 1.21.8+ only - this client cannot join", joinable: false },
     { name: "2b2t", host: "2b2t.org", note: "anarchy, expect a queue" },
     { name: "Origin Realms", host: "originrealms.com", note: "custom survival worlds, SRV to the play host" },
     { name: "ManaCube", host: "manacube.com", note: "1.8-1.21 network, 1000+ players" }
@@ -804,17 +848,36 @@ window.WispRelays = (function () {
     if (!best) return undefined;
     return best.target + (best.port && best.port !== 25565 ? ":" + best.port : "");
   }
+  /* One resolver's answer, bounded. A network that accepts the request and then never answers is
+     what a filtered link looks like, and without a deadline the next provider is never asked. The
+     fetch itself is left to finish or fail on its own; nothing waits for it. */
+  var SRV_ASK_MS = 2500, SRV_TOTAL_MS = 4000;
+  function askDoh(url, ms) {
+    return Promise.race([fetch(url, { headers: { accept: "application/dns-json" } }),
+      new Promise(function (_, fail) {
+        setTimeout(function () { fail(new Error("dns timeout")); }, ms);
+      })]);
+  }
   function resolveSrv(host) {
     var hit = srvRecord(host);
     if (hit) return Promise.resolve(hit.target || undefined);
     var name = encodeURIComponent("_minecraft._tcp." + host);
+    /* Four providers answering the same JSON shape, asked in order. Which one is reachable is a
+       property of the network, not of the record - schools, carriers and some countries block a
+       resolver by name - and one blocked provider used to cost the whole answer, which leaves an
+       SRV-only server written as a bare host the relay cannot dial. The whole lookup is bounded by
+       SRV_TOTAL_MS so a link that swallows all four costs a pause, not the picker. */
     var asks = [
       "https://cloudflare-dns.com/dns-query?name=" + name + "&type=SRV",
-      "https://dns.google/resolve?name=" + name + "&type=SRV"
+      "https://dns.google/resolve?name=" + name + "&type=SRV",
+      "https://dns.adguard-dns.com/resolve?name=" + name + "&type=SRV",
+      "https://dns.nextdns.io/dns-query?name=" + name + "&type=SRV"
     ];
+    var deadline = Date.now() + SRV_TOTAL_MS;
     function ask(i) {
-      if (i >= asks.length) return Promise.resolve(undefined);
-      return fetch(asks[i], { headers: { accept: "application/dns-json" } }).then(function (r) {
+      var left = deadline - Date.now();
+      if (i >= asks.length || left <= 0) return Promise.resolve(undefined);
+      return askDoh(asks[i], Math.min(SRV_ASK_MS, left)).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
       }).then(function (json) {
@@ -1212,10 +1275,17 @@ window.WispRelays = (function () {
         state.className = "live";
         state.textContent = "checking\u2026";
 
+        /* A row whose server this client cannot join keeps its place - the note is the useful part -
+           but not a button that writes a row the client cannot use. Copy IP stays enabled: the
+           address is the right one for a Java client. */
         var play = document.createElement("button");
         play.type = "button";
-        play.textContent = "Play";
-        play.onclick = function () { choose(server.host); };
+        play.textContent = server.joinable === false ? "Cannot join" : "Play";
+        if (server.joinable === false) {
+          play.disabled = true;
+          play.title = server.note;
+        }
+        play.onclick = function () { if (server.joinable !== false) choose(server.host); };
 
         var copy = document.createElement("button");
         copy.type = "button";
