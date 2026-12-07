@@ -1542,6 +1542,44 @@ from the one in use, and only after the bundle exists (the block is parsed befor
 every 100 ms for 1.5 s at most). `?wisp=` in the URL and `window.anura.wsproxyURL` win over storage in
 the bundle, and they win here too. A browser whose storage works never reaches this code at all.
 
+#### The account list, read by name and signed in after the copy
+
+The saved accounts turned out to have the relay's problem twice over.
+
+- **Read by name.** The bundle does not only call `getItem`: it reads
+  `localStorage.wispcraft_accounts` and `localStorage.wispcraft_last_used_account` as properties,
+  writes them back the same way, and the account picker in Wisp Settings and the `accept: motd` reply
+  (which carries the account count to the client) both go through that form. A real `Storage` answers
+  a key as a property; the memory store was a plain object, so every one of those reads was
+  `undefined` - the picker listed no accounts even once the copy had been read back, and the client
+  was told there were none. The store is now a `Proxy` over the same methods: a name it holds reads
+  as its value, a write by name goes through `setItem` and so reaches the IndexedDB copy, `in` and
+  `delete` behave like the real thing, and `getItem`/`setItem`/`length` stay what they were.
+- **Signed in before the copy.** The bundle signs the last used account in while it is still parsing
+  (`if (localStorage.wispcraft_accounts)` at the top), and `play.html` seeds the same identity from
+  the list before the client starts (`seedAuthstore`, which fills `wispcraft.authstore` and the
+  `_eaglercraftX` name/blob). Both read before the copy is back, so a blocked browser started as a
+  Guest with every account stored, then opened the sign-in panel. Patch 28 publishes that boot
+  sign-in as `__restoreAccount` and still calls it at boot; the shim calls it again once the copy
+  arrives (it answers at once when somebody is already signed in, so it cannot sign in twice), and
+  `play.html` runs its seeding and its signed-in decision through `whenStored`, which waits for the
+  same promise with a 600 ms cap instead of reading first.
+
+Measured 2026-12-07 in headless Chrome, `play.html` served from a local http origin with the account
+list, the last used name and a relay seeded first in `wispcraft_storage` (IndexedDB), read 2.5 s after
+load:
+
+| storage | `blocked` | `wispcraft_accounts` | `ms`/`ygg` | `authstore.user` | `getLoggedInAccounts()` | relay | exceptions |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| working (list also seeded in `localStorage`) | false | the stored list | `ms-token` / `a.b.c` | `{name:"someone"}` | 1 | `wss://anura.pro/` | none |
+| every access throws `SecurityError` | true | the stored list | `ms-token` / `a.b.c` | `{name:"someone"}` | 1 | `wss://anura.pro/` | none |
+| every access throws `SecurityError`, before this change | true | `undefined` | `""` / `""` | `null` | 0 | `wss://anura.pro/` (the relay fix was already in) | none |
+
+A working browser and a blocked one end in the same state, field for field; before the change the
+blocked page had the relay and nothing else - no list, no tokens, no name, and the client counted zero
+accounts. The relay a blocked page uses is the shim's restored one - `play.html` does not restore
+relays itself, so the two rows agree because both pages read the same stored value.
+
 Measured 2026-12-07 in headless Chrome (`--headless=new`, local pages, CDP, no throttling flags
 needed) - three documents:
 
@@ -1555,9 +1593,11 @@ needed) - three documents:
 
 `node --test` covers the profile matrix (iPhone, iPad in desktop mode, Mac Safari, Chrome desktop
 with 4 GB and 16 GB, a touch laptop, `?device=` forced and unknown) and the storage cases in a vm -
-working, access-throws, write-throws, a page's own memory store, and the relay restore including a
-`switchRelay` that reports `ok:false` and a `?wisp=` that must win - and asserts the bundle's copy of
-the block is byte-identical to the launcher's. The phone and
+working, access-throws, write-throws, a page's own memory store, the relay restore including a
+`switchRelay` that reports `ok:false` and a `?wisp=` that must win, the account restore including a
+list that answers by name, a client that is not there yet and a `no-account` sign-out, and a write by
+name that must land in `getItem` - and asserts the bundle's copy of the block is byte-identical to the
+launcher's and that the bundle publishes `__restoreAccount` and still calls it at boot. The phone and
 iPad *hardware* was not exercised - the user agents and reports were synthetic; the small-device
 sweep was checked through `probeCap()` in the same vm, not by loading the page on a phone.
 

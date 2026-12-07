@@ -73,7 +73,12 @@
       var shim = memoryStore();
       try { Object.defineProperty(window, "localStorage", { configurable: true, value: shim }); }
       catch (e) { try { window.localStorage = shim; } catch (e2) {} }
-      warnings.push("This browser will not let the page save anything - private browsing, or a frame with third-party storage blocked. The game runs now, but settings, accounts and worlds are gone when the page is reloaded.");
+      /* The client keeps its storage in IndexedDB when the browser allows a database, which is the
+         copy <storage-fallback> mirrors every write into - so losing localStorage no longer means
+         losing the relay, the account list or the settings. Only a browser with no database as well
+         keeps the session alone; worlds are the client's own IndexedDB, which probeIndexedDB below
+         reports on separately. */
+      warnings.push("This browser will not let the page save anything in the usual place - private browsing, or a frame with third-party storage blocked. The game runs now, and the relay, the account list and your settings are kept in the browser's database where it allows one, so they come back on the next load; a browser that allows no database keeps them for this page load only.");
     }
     if (!usable("sessionStorage")) {
       var session = memoryStore();
@@ -1748,8 +1753,19 @@
   }
   installProfileFetch();
 
-  seedAuthstore();
-  seedAccountSkin();
+  /* On a browser that refuses localStorage the account list lives in the shim's IndexedDB copy
+     (see <storage-fallback> in wispcraft.js) and that copy is read back asynchronously. Reading
+     the list first - which is what this page did - found nothing, so the client started as a Guest
+     and the sign-in panel opened over accounts that were already stored. This waits for the copy,
+     capped, so a browser that never answers is not held; a normal browser resolves at once, and so
+     does a page whose bundle is from before the shim. */
+  function whenStored(fn) {
+    var store = window.__wispStorage, ran = false;
+    function once() { if (ran) return; ran = true; fn(); }
+    if (!store || !store.ready || typeof store.ready.then !== "function") return fn();
+    try { store.ready.then(once, once); } catch (e) { once(); }
+    setTimeout(once, 600);
+  }
 
   /* "signed in" now means usable: an account exists whose token can still authenticate a join, so
      the boot branch and the sign-in watcher both fall back to the panel instead of booting a
@@ -1834,20 +1850,26 @@
       if (watch()) clearInterval(timer);
     }, 1000);
   }
-  /* a stale account is renewed before the sign-in panel is opened on the player */
-  var renewing = signedIn() ? null : renewStale();
-  if (signedIn()) {
-    try { sessionStorage.removeItem(SEEN); } catch (e) {}
-    refreshProfile();
-    ensureUsername();
-  } else if (renewing) {
-    /* the reload after a successful renewal is the whole point; a refusal opens the panel */
-    renewing.then(function (renewed) { if (!renewed) start(); });
-  } else if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", start);
-  } else {
-    start();
-  }
+  /* a stale account is renewed before the sign-in panel is opened on the player; the seeding and
+     every read behind it happen after the storage copy, so a blocked browser signs in the account
+     that is in IndexedDB instead of starting as a Guest */
+  whenStored(function () {
+    seedAuthstore();
+    seedAccountSkin();
+    var renewing = signedIn() ? null : renewStale();
+    if (signedIn()) {
+      try { sessionStorage.removeItem(SEEN); } catch (e) {}
+      refreshProfile();
+      ensureUsername();
+    } else if (renewing) {
+      /* the reload after a successful renewal is the whole point; a refusal opens the panel */
+      renewing.then(function (renewed) { if (!renewed) start(); });
+    } else if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", start);
+    } else {
+      start();
+    }
+  });
 })();
 </script>
 

@@ -276,6 +276,8 @@ function fakeClient(calls, result = { ok: true }) {
       return Promise.resolve(result);
     },
     setWispUrl(url) { calls.push({ to: "setWispUrl", url }); this.wispUrl = url; },
+    /* patch 28: the bundle's own boot sign-in, callable after the storage copy arrives */
+    __restoreAccount() { calls.push({ to: "__restoreAccount" }); return Promise.resolve(true); },
   };
 }
 
@@ -352,10 +354,87 @@ test("a page's own memory store is adopted, not mistaken for working storage", a
   assert.equal(calls[0].url, SAVED);
 });
 
+test("a stored account list is read by name and signed in once the copy arrives", async () => {
+  /* the bundle reads the list, the last used name and the relay as properties of localStorage, the
+     way a real Storage answers, and it signs the last used account in while it is still loading - so
+     on a blocked browser both the read and the sign-in had already gone by empty */
+  const calls = [];
+  const ACCOUNT = { username: "someone", token: "a.b.c", ms: "ms-token" };
+  const window = blockedWindow(
+    { wispcraft_accounts: JSON.stringify([ACCOUNT]), wispcraft_last_used_account: "someone" },
+    { wispcraft: fakeClient(calls) },
+  );
+  store(window);
+
+  assert.equal(await window.__wispStorage.ready, true, "the copy was read back");
+  assert.equal(window.localStorage.wispcraft_accounts, JSON.stringify([ACCOUNT]),
+    "the account list answers to its name after the copy, as it does in a real Storage");
+  assert.equal(window.localStorage.wispcraft_last_used_account, "someone", "and so does the last one");
+  assert.equal(window.localStorage.getItem("wispcraft_accounts"), JSON.stringify([ACCOUNT]),
+    "the two ways of reading agree");
+  const restored = calls.filter((call) => call.to === "__restoreAccount");
+  assert.equal(restored.length, 1, "the client signs the stored account in, once, after the copy");
+});
+
+test("the account restore waits for a client that is not there yet", async () => {
+  /* the launcher parses this block before the bundle it loads, so on the first pass there may be no
+     window.wispcraft at all - the same retry the relay restore uses */
+  const calls = [];
+  const window = blockedWindow({ wispcraft_accounts: JSON.stringify([{ username: "someone", token: "a.b.c" }]) });
+  store(window);
+  assert.equal(await window.__wispStorage.ready, true);
+  assert.equal(window.localStorage.wispcraft_accounts.includes("someone"), true, "the list is readable");
+
+  window.wispcraft = fakeClient(calls);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(calls.filter((call) => call.to === "__restoreAccount").length, 1,
+    "the retry signs in once the bundle exists");
+});
+
+test("nothing is signed in when no account is stored, or one was signed out on purpose", async () => {
+  const empty = [];
+  const none = blockedWindow({}, { wispcraft: fakeClient(empty) });
+  store(none);
+  await none.__wispStorage.ready;
+  assert.equal(empty.filter((call) => call.to === "__restoreAccount").length, 0, "an empty store signs nobody in");
+
+  const signedOut = [];
+  const off = blockedWindow(
+    { wispcraft_accounts: JSON.stringify([{ username: "someone", token: "a.b.c" }]), wispcraft_last_used_account: "no-account" },
+    { wispcraft: { ...fakeClient(signedOut), __restoreAccount() { signedOut.push({ to: "__restoreAccount" }); return Promise.resolve(false); } } },
+  );
+  store(off);
+  await off.__wispStorage.ready;
+  assert.equal(signedOut.filter((call) => call.to === "__restoreAccount").length, 1,
+    "the client is asked, and its own rule declines: none was chosen");
+});
+
+test("a write by name is stored and read like a setItem", async () => {
+  const window = blockedWindow({}, { wispcraft: fakeClient([]) });
+  store(window);
+  await window.__wispStorage.ready;
+
+  window.localStorage.wispcraft_pinned_java = "minemen.club";
+  assert.equal(window.localStorage.getItem("wispcraft_pinned_java"), "minemen.club", "a property write is a setItem");
+  assert.equal(window.localStorage.length, 1, "and it counts");
+  assert.equal("wispcraft_pinned_java" in window.localStorage, true, "a name it holds is in the store");
+  delete window.localStorage.wispcraft_pinned_java;
+  assert.equal(window.localStorage.wispcraft_pinned_java, undefined, "delete removes the key");
+  assert.equal(window.localStorage.length, 0);
+  assert.equal(window.localStorage.getItem, window.localStorage.getItem, "the methods stay methods");
+});
+
 test("the bundle carries the exact same block, at the top", () => {
   assert.ok(bundle.startsWith("/* <storage-fallback> */"),
     "wispcraft.js must carry the shim before the bundle reads wispcraft_wispurl");
   assert.equal(bundle.slice(0, STORAGE.length), STORAGE,
     "the copy in the bundle is the launcher's block, verbatim (tools/patch-wispcraft.mjs copies it)");
   assert.equal(bundle.split("/* <storage-fallback> */").length, 2, "exactly one copy");
+});
+
+test("the bundle publishes the boot sign-in, and still performs it at boot", () => {
+  assert.ok(bundle.includes("A.__restoreAccount=function(){"),
+    "tools/patch-wispcraft.mjs (patch 28) publishes the boot sign-in for the storage block");
+  assert.ok(bundle.includes("};if(localStorage.wispcraft_accounts)A.__restoreAccount();"),
+    "a normal browser still signs the last used account in while the bundle loads");
 });
