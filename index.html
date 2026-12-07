@@ -13,8 +13,11 @@
    This probes once and, only when the probe fails, installs a memory Storage in its place; where
    IndexedDB is reachable - not the sandboxed-iframe case - every write is mirrored there, so a reload
    still has the relay, the account list and the server pick. A browser whose storage works is left
-   completely alone: nothing is wrapped and no database is opened. tools/patch-wispcraft.mjs copies
-   this exact block to the top of the bundle, so this is the only copy to edit. */
+   completely alone: nothing is wrapped and no database is opened. The one exception is a page that
+   has already traded localStorage for a memory store of its own - play.html's compatibility check
+   does - which answers writes but forgets them; that store is adopted so it gains the same copy.
+   tools/patch-wispcraft.mjs copies this exact block to the top of the bundle, so this is the only
+   copy to edit. */
 (function () {
   "use strict";
   var state = { blocked: false, why: "", ready: null };
@@ -26,10 +29,22 @@
   } catch (e) {
     state.why = String((e && (e.name || e.message)) || "blocked");
   }
+  var adopted = null;
   if (works) {
-    state.ready = Promise.resolve(false);
-    try { window.__wispStorage = state; } catch (e) {}
-    return;
+    /* Another script on the page may already have replaced localStorage with a memory store of its
+       own - play.html's compatibility check does exactly that before this bundle loads - so the probe
+       above cannot tell it from the browser's own: it answers reads and writes. The interface tag can:
+       a real Storage is [object Storage], a page-made one is [object Object]. Adopt it instead of
+       stepping aside, keeping the keys it already holds, and give it the persistence it lacks. */
+    try {
+      if (Object.prototype.toString.call(window.localStorage) !== "[object Storage]") adopted = window.localStorage;
+    } catch (e) { adopted = null; }
+    if (!adopted) {
+      state.ready = Promise.resolve(false);
+      try { window.__wispStorage = state; } catch (e) {}
+      return;
+    }
+    state.why = "the page replaced localStorage";
   }
   var memory = {}, order = [];
   function held(key) { return Object.prototype.hasOwnProperty.call(memory, key); }
@@ -57,6 +72,18 @@
     key: function (index) { return order[index] || null; }
   };
   Object.defineProperty(api, "length", { get: function () { return order.length; } });
+  /* whatever the page already wrote to its own store is carried over, so replacing it loses nothing */
+  if (adopted) {
+    try {
+      var kept = Number(adopted.length) || 0;
+      for (var i = 0; i < kept; i++) {
+        var name = adopted.key(i);
+        if (name === null || name === undefined) continue;
+        name = String(name);
+        if (!held(name)) { order.push(name); memory[name] = String(adopted.getItem(name)); }
+      }
+    } catch (e) {}
+  }
   var db = null;
   function mirror(key, value) {
     if (!db) return;
@@ -68,9 +95,60 @@
   try { Object.defineProperty(window, "localStorage", { configurable: true, get: function () { return api; } }); }
   catch (e) { try { window.localStorage = api; } catch (ignored) {} }
   state.blocked = true;
+  /* The bundle reads wispcraft_wispurl while it is still loading, so on the reload after a blocked
+     storage it has already fallen back to its default relay by the time this copy comes out of
+     IndexedDB - the stored choice had nowhere to land. Once the read finishes, apply it: switchRelay
+     rebuilds the client on the new relay (a switch that fails puts the old one back on its own), and
+     if that is not available or does not take, setWispUrl still changes the relay connect_tcp dials.
+     A ?wisp= in the URL, or anura, wins over storage in the bundle, so it wins here too. */
+  function applyStoredRelay() {
+    var url = null;
+    try { url = api.getItem("wispcraft_wispurl"); } catch (e) {}
+    if (!url) return true;
+    try {
+      if (/[?&]wisp=/.test(String((window.location && window.location.search) || ""))) return true;
+      if (window.anura && window.anura.wsproxyURL) return true;
+    } catch (e) {}
+    var w = window.wispcraft;
+    if (!w || typeof w.wispUrl !== "string") return false;
+    if (String(w.wispUrl) === String(url)) return true;
+    var applied = false;
+    function direct() {
+      if (applied) return;
+      applied = true;
+      try { if (typeof w.setWispUrl === "function") w.setWispUrl(String(url)); } catch (e) {}
+    }
+    function moved() {
+      if (applied) return;
+      applied = true;
+      try { if (typeof window.wispcraftNote === "function") window.wispcraftNote("relay restored: " + String(url)); } catch (e) {}
+    }
+    try {
+      if (typeof w.switchRelay === "function") {
+        var switched = w.switchRelay(String(url), true);
+        if (switched && typeof switched.then === "function") {
+          switched.then(function (result) { if (result && result.ok) moved(); else direct(); }, direct);
+          return true;
+        }
+      }
+    } catch (e) {}
+    direct();
+    return true;
+  }
+  /* the bundle's own script has not run when the shim is still parsing, so a stored relay may find no
+     window.wispcraft yet; a page that never loads the bundle simply runs out the tries */
+  function applyWhenReady(tries) {
+    if (applyStoredRelay() || tries <= 0) return;
+    setTimeout(function () { applyWhenReady(tries - 1); }, 100);
+  }
   state.ready = new Promise(function (resolve) {
     var settled = false;
-    function finish() { if (!settled) { settled = true; resolve(true); } }
+    function finish() {
+      if (settled) return;
+      settled = true;
+      applyWhenReady(15);
+      resolve(true);
+    }
     /* a browser that never answers must not hold the launch */
     setTimeout(finish, 400);
     try {

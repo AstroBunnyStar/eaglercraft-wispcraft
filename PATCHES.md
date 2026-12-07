@@ -1512,7 +1512,35 @@ that fails it
 A browser whose storage works is left completely alone: nothing is wrapped and no database is opened.
 `tools/patch-wispcraft.mjs` (patch 27) copies this exact block to the top of `wispcraft.js`, because
 the game page loads the bundle directly and the block has to run before it; `--check` fails if the
-copy is missing, so a bundle update cannot quietly reintroduce the blank page.
+copy is missing, so a bundle update cannot quietly reintroduce the blank page. The patch replaces an
+existing copy in place rather than only prepending when none is found: editing the launcher's block
+used to leave the old copy behind and add a second one, and the second run then probes the shim the
+first one installed, calls it healthy and overwrites `__wispStorage` with `blocked:false` - which is
+the IndexedDB wait the game page needs.
+
+#### The one exception: a store the page installed itself
+
+`play.html`'s own compatibility check (`<wisp-compat>`, in the page's head) swaps `localStorage` for a
+**memory** store when the browser refuses it, so the client boots instead of dying - and it runs
+before `wispcraft.js`, so the block above probes *that* store, sees reads and writes answered, and
+used to step aside. The result was the reported behaviour: the game page worked, and every setting,
+the account list and the chosen relay were gone on the next load. A real `Storage` and a page-made
+one are indistinguishable by behaviour, so the block tells them apart by the interface tag - a real
+one is `[object Storage]`, `memoryStore()` is `[object Object]` - and **adopts** the page's store:
+it copies the keys it already holds into its own, installs that in its place, and mirrors it into
+IndexedDB like any other blocked-storage case.
+
+#### The stored relay comes back after the copy is read
+
+The bundle reads `localStorage.wispcraft_wispurl` once, while it is still parsing, and keeps the
+result as its relay; a page whose copy of that value arrives later (it has to come out of IndexedDB)
+was therefore stuck on the bundle's default relay even though the right one had just been read back.
+When the read finishes, the block now applies it: `window.wispcraft.switchRelay(url, /* session only */
+true)` rebuilds the client on the stored relay, and if that is unavailable or does not take, `setWispUrl`
+still changes the relay the next connect dials. It applies it once, only when the stored relay differs
+from the one in use, and only after the bundle exists (the block is parsed before it, so it retries
+every 100 ms for 1.5 s at most). `?wisp=` in the URL and `window.anura.wsproxyURL` win over storage in
+the bundle, and they win here too. A browser whose storage works never reaches this code at all.
 
 Measured 2026-12-07 in headless Chrome (`--headless=new`, local pages, CDP, no throttling flags
 needed) - three documents:
@@ -1522,10 +1550,14 @@ needed) - three documents:
 | `index.html?servers=1` | working | `__wispStorage.blocked` false, profile `desktop · 16 GB RAM`, `probeCap()` 8, picker renders, no exceptions |
 | `index.html?servers=1` | every access throws `SecurityError` | `blocked` true, `why` `SecurityError`, `setItem`/`getItem` round trip works, picker renders, hint and profile as above, no exceptions |
 | a page loading `wispcraft.js` | every access throws `SecurityError` | the bundle initialises (`window.wispcraft` present) and picks the default relay; no exceptions |
+| `play.html`, copy seeded in `wispcraft_storage` | working | `blocked` false, relay stays the bundle's default (nothing to restore, nothing touched), no exceptions |
+| `play.html`, copy seeded in `wispcraft_storage` | every access throws `SecurityError` | before the fix: relay stayed `wss://7x0pkhvh21mi0001.../wisp/` (the default) with `__wispStorage` never set, because the page's own memory store answered the probe. After: the page's store is adopted, `blocked` is true, and `window.wispcraft.wispUrl` is `wss://anura.pro/` - the relay from IndexedDB; no exceptions |
 
 `node --test` covers the profile matrix (iPhone, iPad in desktop mode, Mac Safari, Chrome desktop
-with 4 GB and 16 GB, a touch laptop, `?device=` forced and unknown) and the three storage cases in a
-vm, and asserts the bundle's copy of the block is byte-identical to the launcher's. The phone and
+with 4 GB and 16 GB, a touch laptop, `?device=` forced and unknown) and the storage cases in a vm -
+working, access-throws, write-throws, a page's own memory store, and the relay restore including a
+`switchRelay` that reports `ok:false` and a `?wisp=` that must win - and asserts the bundle's copy of
+the block is byte-identical to the launcher's. The phone and
 iPad *hardware* was not exercised - the user agents and reports were synthetic; the small-device
 sweep was checked through `probeCap()` in the same vm, not by loading the page on a phone.
 
