@@ -1626,15 +1626,21 @@ login.microsoftonline.com after retrying on another relay`. The launcher (`index
 its saved relay and moved to one that answers; the published `play.html` did not, so the same network
 left the game page on a dead relay.
 
-`play.html` now asks the network one question before it opens the sign-in panel: does the relay's host
-accept a WebSocket from here? The probe uses the pristine `WebSocket` constructor in a hidden frame and
-closes the socket the moment it opens, so it never touches the client's own transport (a request that
-fails every way leaves that transport stuck until a reload - see below). A relay that answers is
-remembered for ten minutes in `wispcraft_relay_open`. A relay that does not is replaced by the first
-relay on the launcher's list that answers, preferring relays that answered before
-(`wispcraft_relay_good`), trying at most four, and the client is rebuilt on it through the same
-`switchRelay` the join uses. With no relay answering, the log says so and the panel still opens.
-Nothing runs when the account can still join - that path already checks the relay per join.
+`play.html` now asks the network one question before it opens the sign-in panel, and the question is
+the launcher's own: a wisp CONNECT to `login.microsoftonline.com:443` plus a TLS ClientHello, which
+passes only when the relay returns the start of a real ServerHello. A socket that opens is not the
+test - a filtered network can pass the socket and still refuse the sign-in, and a relay can accept the
+socket and fail every request through it, which is what the player meets as "Add an account" with no
+code. The probe uses the pristine `WebSocket` constructor in a hidden frame, so it never touches the
+client's own transport (a request that fails every way leaves that transport stuck until a reload -
+see below), and the hello bytes are the same constant `index.html` sends (its SNI names the host);
+`test/relay-failover.test.mjs` compares the two copies and fails if they drift apart.
+
+A relay that passes is remembered for ten minutes in `wispcraft_signin_relay`. A relay that does not
+is replaced by the first relay on the launcher's list that passes, preferring relays that answered
+before (`wispcraft_relay_good`), trying at most four, and the client is rebuilt on it through the same
+`switchRelay` the join uses. With no relay passing, the log says so and the panel still opens. Nothing
+runs when the account can still join - that path already checks the relay per join.
 
 The second half is the stuck transport. Measured on the published page in the user's own browser: after
 several relayed requests every host failed in about 1 s with `tls handshake eof`;
@@ -1651,8 +1657,9 @@ this tree:
 
 | saved relay at boot | result |
 | --- | --- |
-| the bundle's default | `wispcraft_relay_open` records it; panel opens; `window.wispcraftTransportStuck` is a function |
-| `wss://relay-blocked.invalid/wisp/` (NXDOMAIN, the stand-in for a filtered host) | log: `your relay (relay-blocked.invalid) did not answer on this network - looking for one that does`, then `relay relay-blocked.invalid did not answer here, so the client now uses 7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net`; `wispcraft_wispurl` and `window.wispcraft.wispUrl` both hold the new relay, the stored-bad relay is gone, the client boots, panel opens |
+| the bundle's default | `wispcraft_signin_relay` records it (so a ServerHello came back through it); panel opens; `window.wispcraftTransportStuck` is a function |
+| `wss://relay-blocked.invalid/wisp/` (NXDOMAIN, the stand-in for a filtered host) | log: `your relay (relay-blocked.invalid) cannot carry the sign-in from this network - looking for one that can`, then `relay relay-blocked.invalid could not carry the sign-in here, so the client now uses 7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net`; `wispcraft_wispurl` and `window.wispcraft.wispUrl` both hold the new relay, the client boots, panel opens |
+| `ws://127.0.0.1:8788/` (a local server that accepts the socket, then answers the CONNECT with a wisp CLOSE - a relay that opens but cannot reach Microsoft) | the socket opens and the test still fails: the same "cannot carry the sign-in" line, the sweep moves to a real relay, and `wispcraft_signin_relay` never records the local one |
 
 Not measured: a real school network (none is available here), and the reload after a stuck transport
 end to end - `node --test` covers the report (one per stuck transport, none for a page that never

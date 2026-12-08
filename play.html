@@ -2090,47 +2090,110 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
      reachable, without touching the client's own transport (a request that fails every way can leave
      that stuck until a reload). A relay that opens is kept; one that does not is swapped for the first
      relay on the launcher's list that does. Nothing here runs when the account is usable. */
-  var OPEN_KEY = "wispcraft_relay_open", STUCK_KEY = "wispcraft_reload_transport";
-  function relayOpenCached(url) {
+  var SIGNIN_READY = "wispcraft_signin_relay", STUCK_KEY = "wispcraft_reload_transport";
+  /* The question is not "does the relay's socket open". A filtered network can pass the socket and
+     still refuse the sign-in, and a relay can accept the socket and fail every request through it -
+     which is exactly the failure a signed-out player meets: Add an account, then no device code. So
+     the boot test is the launcher's own: a wisp CONNECT to login.microsoftonline.com:443 plus a TLS
+     ClientHello, and it passes only when the relay returns the start of a real ServerHello. The hello
+     bytes are the launcher's (the host is in its SNI, so one fixed string fits every relay) and
+     test/relay-failover.test.mjs fails if the two copies drift apart. */
+  var SIGNIN_HOST = "login.microsoftonline.com", SIGNIN_PORT = 443;
+  var SIGNIN_HELLO = "FgMBAQgBAAEEAwPPgliUqlculzk1Y/RCyWg74Vjrd+JEKS3hUuGPMQXuFgAAYsAvwCvAMMAsAJ7AJwBnwCgAawCjAJ/MqcyozKrArcCfwF3AYcBXwFMAosCswJ7AXMBgwFbAUsAkAGrAIwBAwArAFAA5ADjACcATADMAMgCdwJ3AUQCcwJzAUAA9ADwANQAvAQAAef8BAAEAAAAAHgAcAAAZbG9naW4ubWljcm9zb2Z0b25saW5lLmNvbQALAAQDAAECAAoADAAKAB0AFwAeABgAGQAjAAAAFgAAABcAAAANACoAKAQDBQMGAwgHCAgICQgKCAsIBAgFCAYEAQUBBgEDAwMBAwIEAgUCBgI=";
+  var TLS_HANDSHAKE = 22, TLS_ALERT = 21, HELLO_BYTES = null;
+  function helloBytes() {
+    if (HELLO_BYTES) return HELLO_BYTES;
+    var raw = atob(SIGNIN_HELLO), out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    HELLO_BYTES = out;
+    return out;
+  }
+  /* a TLS record header is 5 bytes, then the record body: only a ServerHello passes, an alert is a
+     refusal, and "partial" means the relay split the record over DATA packets, so wait for more */
+  function tlsVerdict(bytes) {
+    if (bytes.length < 6) return "partial";
+    var length = (bytes[3] << 8) | bytes[4];
+    if (bytes[0] === TLS_ALERT) return "alert";
+    if (bytes[0] !== TLS_HANDSHAKE || bytes[1] !== 3 || length < 4 || length > 18432) return "invalid";
+    if (bytes[5] !== 2) return "invalid";
+    if (bytes.length < 9) return "partial";
+    var body = (bytes[6] << 16) | (bytes[7] << 8) | bytes[8];
+    if (body < 1 || body + 4 > length) return "invalid";
+    return "serverhello";
+  }
+  function signinCached(url) {
     try {
-      var all = JSON.parse(localStorage.getItem(OPEN_KEY) || "{}"), at = all[url];
+      var all = JSON.parse(localStorage.getItem(SIGNIN_READY) || "{}"), at = all[url];
       return typeof at === "number" && Date.now() - at < REACH_TTL;
     } catch (e) { return false; }
   }
-  function rememberOpen(url) {
+  function rememberSignin(url) {
     try {
-      var all = JSON.parse(localStorage.getItem(OPEN_KEY) || "{}");
+      var all = JSON.parse(localStorage.getItem(SIGNIN_READY) || "{}");
       all[url] = Date.now();
-      localStorage.setItem(OPEN_KEY, JSON.stringify(all));
+      localStorage.setItem(SIGNIN_READY, JSON.stringify(all));
     } catch (e) {}
   }
-  /* the pristine constructor, and a socket that is closed the moment it opens: this asks one question
-     (does this host answer from this network) and leaves nothing behind */
-  function relayAnswers(url, timeout) {
+  /* The pristine constructor from the hidden frame: the bundle replaces window.WebSocket with a proxy
+     that would hand the relay verdict far away from here. CONNECT and the hello go out together, as a
+     join's do - several relays never send the CONTINUE a client would wait for. */
+  function signinAnswers(url, timeout) {
     return new Promise(function (finish) {
-      var done = false, ws = null, timer = null;
+      var done = false, ws = null, timer = null, reply = new Uint8Array(0);
       function end(ok) {
         if (done) return;
         done = true;
         if (timer) clearTimeout(timer);
-        try { if (ws) ws.close(); } catch (e) {}
+        try { if (ws && ws.readyState === 1) ws.close(); } catch (e) {}
         finish(!!ok);
       }
       var WS = rawSocketCtor() || window.WebSocket;
       try { ws = new WS(url); } catch (e) { return end(false); }
-      timer = setTimeout(function () { end(false); }, timeout || 3500);
-      ws.onopen = function () { end(true); };
+      ws.binaryType = "arraybuffer";
+      timer = setTimeout(function () { end(false); }, timeout || 4000);
+      ws.onopen = function () {
+        try {
+          var host = new Uint8Array(SIGNIN_HOST.length);
+          for (var i = 0; i < SIGNIN_HOST.length; i++) host[i] = SIGNIN_HOST.charCodeAt(i) & 0xff;
+          var connect = new Uint8Array(8 + host.length);
+          connect[0] = 0x01; connect[1] = 1;             /* CONNECT on stream 1 */
+          connect[5] = 0x01;                             /* stream type: TCP */
+          connect[6] = SIGNIN_PORT & 255; connect[7] = (SIGNIN_PORT >> 8) & 255;
+          connect.set(host, 8);
+          var hello = helloBytes();
+          var data = new Uint8Array(5 + hello.length);
+          data[0] = 0x02; data[1] = 1;                   /* DATA on stream 1 */
+          data.set(hello, 5);
+          ws.send(connect);
+          ws.send(data);
+        } catch (e) { end(false); }
+      };
+      ws.onmessage = function (ev) {
+        var d = new Uint8Array(ev.data);
+        if (!d.length) return;
+        if (d[0] === 0x04) return end(false);            /* CLOSE: the relay could not reach it */
+        if (d[0] !== 0x02 || d.length <= 5) return;
+        var next = new Uint8Array(reply.length + d.length - 5);
+        next.set(reply, 0);
+        next.set(d.subarray(5), reply.length);
+        reply = next;
+        var verdict = tlsVerdict(reply);
+        if (verdict === "serverhello") end(true);
+        else if (verdict === "alert" || verdict === "invalid" || reply.length > 4096) end(false);
+      };
       ws.onerror = function () { end(false); };
       ws.onclose = function () { end(false); };
     });
   }
   function say(msg) { try { if (window.wispcraftNote) window.wispcraftNote(msg); } catch (e) {} }
+  /* a relay that signs in is remembered for ten minutes; one that does not is swapped for the first
+     relay on the launcher's list that can, preferring relays that answered before */
   function networkCheck() {
     var mine = relayInUse();
-    if (relayOpenCached(mine)) return Promise.resolve(true);
-    return relayAnswers(mine, 3500).then(function (ok) {
-      if (ok) { rememberOpen(mine); return true; }
-      say("your relay (" + relayHost(mine) + ") did not answer on this network - looking for one that does");
+    if (signinCached(mine)) return Promise.resolve(true);
+    return signinAnswers(mine, 4000).then(function (ok) {
+      if (ok) { rememberSignin(mine); return true; }
+      say("your relay (" + relayHost(mine) + ") cannot carry the sign-in from this network - looking for one that can");
       return relayList().then(function (all) {
         var good = goodRelays(), rest = [];
         for (var i = 0; i < all.length; i++) {
@@ -2140,21 +2203,21 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
         rest = rest.slice(0, REACH_TRIES);
         function next(k) {
           if (k >= rest.length) return null;
-          return relayAnswers(rest[k], 3500).then(function (hit) { return hit ? rest[k] : next(k + 1); });
+          return signinAnswers(rest[k], 4000).then(function (hit) { return hit ? rest[k] : next(k + 1); });
         }
         return Promise.resolve(next(0)).then(function (found) {
           if (!found) {
-            say("no relay answered on this network - a school or public network can block them all");
+            say("no relay could carry the sign-in on this network - a school or public network can block them all");
             return false;
           }
           return useRelay(found).then(function (applied) {
             if (!applied.ok) {
               try { localStorage.setItem(RELAY_KEY, mine); } catch (e) {}
-              say("relay " + relayHost(found) + " answered but the client refused it (" + applied.why + ")");
+              say("relay " + relayHost(found) + " could sign in but the client refused it (" + applied.why + ")");
               return false;
             }
-            rememberOpen(found);
-            say("relay " + relayHost(mine) + " did not answer here, so the client now uses " + relayHost(found));
+            rememberSignin(found);
+            say("relay " + relayHost(mine) + " could not carry the sign-in here, so the client now uses " + relayHost(found));
             return true;
           });
         });
