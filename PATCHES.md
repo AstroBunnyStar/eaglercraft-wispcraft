@@ -1636,11 +1636,18 @@ client's own transport (a request that fails every way leaves that transport stu
 see below), and the hello bytes are the same constant `index.html` sends (its SNI names the host);
 `test/relay-failover.test.mjs` compares the two copies and fails if they drift apart.
 
-A relay that passes is remembered for ten minutes in `wispcraft_signin_relay`. A relay that does not
-is replaced by the first relay on the launcher's list that passes, preferring relays that answered
-before (`wispcraft_relay_good`), trying at most four, and the client is rebuilt on it through the same
-`switchRelay` the join uses. With no relay passing, the log says so and the panel still opens. Nothing
-runs when the account can still join - that path already checks the relay per join.
+A relay that passes is remembered for three minutes in `wispcraft_signin_relay` - short on purpose,
+because the usual strict-network case is the same page opened at home and then at school, where a
+ten-minute pass would be trusted and the sign-in would fail. A relay that does not pass is retried
+once (the launcher retries a handshake for the same reason) and then the page walks the whole
+launcher list in waves of six, preferring relays that answered before (`wispcraft_relay_good`) and
+stopping at the first one that completes the handshake, with a 25 s budget so a network that blocks
+every relay cannot hold the panel for minutes. The client is rebuilt on the winner through the same
+`switchRelay` the join uses; when nothing passes, the log names the relay and says the network looks
+like it blocks the rest, and the panel still opens. Nothing runs when the account can still join -
+that path already checks the relay per join. If `index.html` cannot be fetched for the list, the copy
+the bundle stored (`wispcraft_relay_list`) is used instead, so a stalled fetch does not empty the
+search.
 
 The second half is the stuck transport. Measured on the published page in the user's own browser: after
 several relayed requests every host failed in about 1 s with `tls handshake eof`;
@@ -1661,7 +1668,27 @@ this tree:
 | `wss://relay-blocked.invalid/wisp/` (NXDOMAIN, the stand-in for a filtered host) | log: `your relay (relay-blocked.invalid) cannot carry the sign-in from this network - looking for one that can`, then `relay relay-blocked.invalid could not carry the sign-in here, so the client now uses 7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net`; `wispcraft_wispurl` and `window.wispcraft.wispUrl` both hold the new relay, the client boots, panel opens |
 | `ws://127.0.0.1:8788/` (a local server that accepts the socket, then answers the CONNECT with a wisp CLOSE - a relay that opens but cannot reach Microsoft) | the socket opens and the test still fails: the same "cannot carry the sign-in" line, the sweep moves to a real relay, and `wispcraft_signin_relay` never records the local one |
 
-Not measured: a real school network (none is available here), and the reload after a stuck transport
-end to end - `node --test` covers the report (one per stuck transport, none for a page that never
-reached anything) and the page's handler is only asserted in the page text. The reload path itself
-(`safeReload`) is the one the account renewal and the name fix already use.
+### The strictest network, simulated
+
+`test/boot-relay-sweep.test.mjs` runs the page's own boot check, cut out of `play.html`, against a
+scripted network: a blocked relay fails its socket the way a filtered DNS or a refused WebSocket
+upgrade does, an allowed one answers the CONNECT and the TLS hello with a real ServerHello. Measured
+before and after the change to the sweep (the first version stopped after four candidates):
+
+| simulated network | before | after |
+| --- | --- | --- |
+| every relay blocked | false, 5 sockets, no note | false, the whole list, one note naming the relay and one saying a hotspot is the way round it |
+| only `wss://mages.io/wisp/` (39th in the list) allowed | false, 5 sockets, the one usable relay never reached | true, switched to it |
+| only the default relay allowed | true, 1 socket | true, 1 socket |
+| the relay opens but answers CLOSE (cannot reach Microsoft) | false, but via the socket test that this replaced | false, the relay is named as unable to carry the sign-in |
+| the same page opened at home, then at school five minutes later | the ten-minute pass was trusted, so the dead relay was kept | the pass expired, the relay is tested and replaced |
+
+The sweep asks a third party for up to 53 sockets when nothing works; each relay is a single TLS
+ClientHello, the waves are six at a time, and the budget stops it at 25 s. A real school network was
+still not available, so what the filter does to the page itself (a blocked `github.io`, a captive
+portal) is not measured here.
+
+Not measured: the reload after a stuck transport end to end - `node --test` covers the report (one
+per stuck transport, none for a page that never reached anything) and the page's handler is only
+asserted in the page text. The reload path itself (`safeReload`) is the one the account renewal and
+the name fix already use.

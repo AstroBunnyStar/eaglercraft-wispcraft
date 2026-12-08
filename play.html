@@ -1502,7 +1502,15 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
       }
       window.wispcraftRelayList = out;
       return out;
-    }).catch(function () { return []; });
+    }).catch(function () {
+      /* a strict network can stall or block this fetch, and the bundle already keeps the list it
+         read from the launcher: without it the sweep would have no names to try */
+      try {
+        var stored = JSON.parse(localStorage.wispcraft_relay_list || "[]");
+        if (stored && stored.length) return stored;
+      } catch (e) {}
+      return [];
+    });
   }
   function reachCached(key) {
     try {
@@ -2091,6 +2099,9 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
      that stuck until a reload). A relay that opens is kept; one that does not is swapped for the first
      relay on the launcher's list that does. Nothing here runs when the account is usable. */
   var SIGNIN_READY = "wispcraft_signin_relay", STUCK_KEY = "wispcraft_reload_transport";
+  /* A pass expires quickly on purpose: the same page opened at home and then at school is the
+     usual strict-network case, and a ten-minute pass would be trusted there and fail the sign-in. */
+  var SIGNIN_TTL = 3 * 60 * 1000;
   /* The question is not "does the relay's socket open". A filtered network can pass the socket and
      still refuse the sign-in, and a relay can accept the socket and fail every request through it -
      which is exactly the failure a signed-out player meets: Add an account, then no device code. So
@@ -2124,7 +2135,7 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
   function signinCached(url) {
     try {
       var all = JSON.parse(localStorage.getItem(SIGNIN_READY) || "{}"), at = all[url];
-      return typeof at === "number" && Date.now() - at < REACH_TTL;
+      return typeof at === "number" && Date.now() - at < SIGNIN_TTL;
     } catch (e) { return false; }
   }
   function rememberSignin(url) {
@@ -2188,10 +2199,45 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
   function say(msg) { try { if (window.wispcraftNote) window.wispcraftNote(msg); } catch (e) {} }
   /* a relay that signs in is remembered for ten minutes; one that does not is swapped for the first
      relay on the launcher's list that can, preferring relays that answered before */
+  /* A strict network can allow one relay out of the whole list, so the search cannot stop after the
+     first few names: it walks the list, waves of six so the sockets are not a burst at a third party,
+     and stops the moment one relay completes the sign-in handshake. The budget keeps a network that
+     blocks every relay from holding the panel for minutes - when it runs out, the panel opens and the
+     log says the network looks like it blocks relays. */
+  var SWEEP_WAVE = 6, SWEEP_BUDGET = 25000;
+  function sweepSignin(candidates) {
+    var found = null, index = 0, deadline = Date.now() + SWEEP_BUDGET;
+    function wave() {
+      if (found || index >= candidates.length || Date.now() > deadline) return Promise.resolve(found);
+      var batch = candidates.slice(index, index + SWEEP_WAVE);
+      index += SWEEP_WAVE;
+      var settled = 0;
+      return new Promise(function (done) {
+        batch.forEach(function (url) {
+          signinAnswers(url, 4000).then(function (ok) {
+            if (ok && !found) found = url;
+          }).then(function () {
+            if (++settled === batch.length) done();
+          });
+        });
+      }).then(wave);
+    }
+    return wave();
+  }
   function networkCheck() {
     var mine = relayInUse();
     if (signinCached(mine)) return Promise.resolve(true);
-    return signinAnswers(mine, 4000).then(function (ok) {
+    /* a relay that failed once can still be the right one - the launcher retries the handshake for the
+       same reason - so the sweep only starts after the relay in use has failed twice */
+    var twice = function () {
+      return signinAnswers(mine, 4000).then(function (ok) {
+        if (ok) return true;
+        return new Promise(function (wait) { setTimeout(wait, 800); }).then(function () {
+          return signinAnswers(mine, 4000);
+        });
+      });
+    };
+    return twice().then(function (ok) {
       if (ok) { rememberSignin(mine); return true; }
       say("your relay (" + relayHost(mine) + ") cannot carry the sign-in from this network - looking for one that can");
       return relayList().then(function (all) {
@@ -2199,15 +2245,12 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
         for (var i = 0; i < all.length; i++) {
           if (all[i] !== mine && rest.indexOf(all[i]) < 0) rest.push(all[i]);
         }
+        /* relays that answered before go first; the rest keep the launcher's order, so a network that
+           allows only one relay still reaches it */
         rest.sort(function (a, b) { return (good[b] ? 1 : 0) - (good[a] ? 1 : 0); });
-        rest = rest.slice(0, REACH_TRIES);
-        function next(k) {
-          if (k >= rest.length) return null;
-          return signinAnswers(rest[k], 4000).then(function (hit) { return hit ? rest[k] : next(k + 1); });
-        }
-        return Promise.resolve(next(0)).then(function (found) {
+        return sweepSignin(rest).then(function (found) {
           if (!found) {
-            say("no relay could carry the sign-in on this network - a school or public network can block them all");
+            say("no relay could carry the sign-in from this network - a school or public network that blocks them all cannot run the client; a phone hotspot is the way round it");
             return false;
           }
           return useRelay(found).then(function (applied) {
