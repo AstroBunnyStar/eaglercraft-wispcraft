@@ -326,6 +326,7 @@ test("the boot test asks the relay to complete the sign-in handshake, not to ope
   assert.match(html, /if \(bytes\[5\] !== 2\) return "invalid";/, "only a ServerHello passes");
   assert.match(html, /if \(d\[0\] === 0x04\) return end\(false\);/, "a CLOSE from the relay is a failure");
   assert.match(html, /return signinAnswers\(mine, 4000\)/, "the boot test uses it on the relay in use");
-  assert.match(html, /return signinAnswers\(rest\[k\], 4000\)/, "and on every candidate it tries");
+  assert.match(html, /signinAnswers\(url, 4000\)/, "and on every candidate the sweep tries");
+  assert.match(html, /function sweepSignin\(candidates\)/, "the search walks the whole list, not four names");
   assert.doesNotMatch(html, /function relayAnswers\(/, "a probe that only opens a socket is not the test");
 });
