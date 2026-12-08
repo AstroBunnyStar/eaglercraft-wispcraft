@@ -308,3 +308,24 @@ test("the page asks the network whether the relay answers before it opens the pa
     "the page handles a transport the ladder could not repair");
   assert.match(html, /safeReload\(STUCK_KEY\)/, "and reloads through the guarded path, not location.reload");
 });
+
+/* The boot question is not "does the relay's socket open": a filtered network can pass the socket and
+   still refuse the sign-in, and a relay can accept the socket and fail every request through it - the
+   player meets that as "Add an account", then no code. The test is the launcher's: CONNECT to
+   login.microsoftonline.com:443, send a TLS ClientHello, and only a ServerHello passes. */
+test("the boot test asks the relay to complete the sign-in handshake, not to open a socket", () => {
+  const pageHello = (html.match(/var SIGNIN_HELLO = "([^"]+)"/) || [])[1] || "";
+  const launcherHello =
+    (fs.readFileSync("index.html", "utf8").match(/var SIGNIN_HELLO = "([^"]+)"/) || [])[1] || "";
+  assert.ok(pageHello.length > 50, "the page carries the sign-in hello");
+  assert.equal(pageHello, launcherHello, "both pages send the same hello, so they cannot drift apart");
+  assert.ok(Buffer.from(pageHello, "base64").includes(Buffer.from("login.microsoftonline.com")),
+    "the hello's SNI names the sign-in host");
+  assert.match(html, /function tlsVerdict\(bytes\)/, "the page classifies what comes back");
+  assert.match(html, /if \(bytes\[0\] === TLS_ALERT\) return "alert";/, "an alert is a refusal");
+  assert.match(html, /if \(bytes\[5\] !== 2\) return "invalid";/, "only a ServerHello passes");
+  assert.match(html, /if \(d\[0\] === 0x04\) return end\(false\);/, "a CLOSE from the relay is a failure");
+  assert.match(html, /return signinAnswers\(mine, 4000\)/, "the boot test uses it on the relay in use");
+  assert.match(html, /return signinAnswers\(rest\[k\], 4000\)/, "and on every candidate it tries");
+  assert.doesNotMatch(html, /function relayAnswers\(/, "a probe that only opens a socket is not the test");
+});
