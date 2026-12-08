@@ -253,6 +253,40 @@
     return b;
   }
 
+  /* A problem the page finds after boot - a network that blocks every relay is the first - is drawn
+     here as well as logged: at school the console is closed. The text joins `warnings`, so a panel
+     drawn later for another reason still carries it and "Copy these details" includes it. */
+  function notice(text) {
+    var msg = String(text);
+    if (warnings.indexOf(msg) < 0) warnings.push(msg);
+    try {
+      var box = document.getElementById("wisp_compat_panel");
+      var inner = box ? box.childNodes[0] : null;
+      if (inner && inner.childNodes.length) {
+        /* the panel is already on screen: the line goes under what is there, once */
+        var kids = inner.childNodes, seen = false;
+        for (var i = 0; i < kids.length; i++) { if (kids[i].textContent === msg) seen = true; }
+        if (!seen) line(inner, msg, "margin:0 0 10px;color:#a8a06a");
+        return;
+      }
+      if (!inner) inner = panelBox();
+      if (inner.childNodes.length) return;
+      var h = document.createElement("h1");
+      h.textContent = "This network blocks the relay";
+      h.style.cssText = "margin:0 0 14px;font-size:.95rem;letter-spacing:.1em;text-transform:uppercase;color:#7fe04a";
+      inner.appendChild(h);
+      line(inner, msg, "margin:0 0 10px;color:#a8a06a");
+      line(inner, "The browser itself is fine, so the game still runs in singleplayer. A server, or adding an account, needs a relay that can reach the sign-in server.",
+        "margin:14px 0 12px;color:#8fa088");
+      button(inner, "Close", function () {
+        try {
+          var panel = document.getElementById("wisp_compat_panel");
+          if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
+        } catch (e) {}
+      });
+    } catch (e) {}
+  }
+
   function show(reason) {
     var box = panelBox();
     if (box.childNodes.length) return box;
@@ -304,12 +338,13 @@
   window.__wispCompat = {
     caps: caps,
     blockers: blockers.slice(),
-    warnings: warnings.slice(),
+    warnings: warnings,  /* live: a notice added after boot belongs in it */
     workers: caps.workers,
     blocked: blocked,
     explain: explain,
     details: details,
-    show: show
+    show: show,
+    notice: notice
   };
   for (var w = 0; w < warnings.length; w++) {
     try { console.warn("[wispcraft] compatibility: " + warnings[w]); } catch (e) {}
@@ -2197,6 +2232,11 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
     });
   }
   function say(msg) { try { if (window.wispcraftNote) window.wispcraftNote(msg); } catch (e) {} }
+  /* The compatibility panel is the page's own notice board, and at school the console is closed: a
+     network that blocks every relay says so there as well as in the log. */
+  function notice(msg) {
+    try { if (window.__wispCompat && window.__wispCompat.notice) window.__wispCompat.notice(msg); } catch (e) {}
+  }
   /* a relay that signs in is remembered for ten minutes; one that does not is swapped for the first
      relay on the launcher's list that can, preferring relays that answered before */
   /* A strict network can allow one relay out of the whole list, so the search cannot stop after the
@@ -2251,6 +2291,7 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
         return sweepSignin(rest).then(function (found) {
           if (!found) {
             say("no relay could carry the sign-in from this network - a school or public network that blocks them all cannot run the client; a phone hotspot is the way round it");
+            notice("No relay could carry the sign-in from this network. A school or public network that blocks them all cannot run the client. A phone hotspot is the way round it.");
             return false;
           }
           return useRelay(found).then(function (applied) {

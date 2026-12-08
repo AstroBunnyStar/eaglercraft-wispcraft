@@ -263,6 +263,45 @@ test("the crash screen explains a compile the gate did not predict", () => {
   assert.equal(win.__wispCompat.explain(new Error("something else entirely")), false, "an ordinary crash keeps its own screen");
 });
 
+test("a problem found after boot is drawn on the panel, though the browser is fine", () => {
+  /* the case this exists for: a school network that blocks every relay. The log line is useless there,
+     because the player has no console open. */
+  const { win, appended } = realm();
+  assert.equal(win.__wispCompat.blocked, false);
+  assert.equal(appended.length, 0, "nothing is drawn at boot");
+
+  const advice = "No relay could carry the sign-in from this network. A phone hotspot is the way round it.";
+  win.__wispCompat.notice(advice);
+
+  assert.equal(appended.length, 1, "the panel is drawn for it");
+  const shown = JSON.stringify(appended[0], (k, v) => (k === "onclick" ? undefined : v));
+  assert.match(shown, /This network blocks the relay/);
+  assert.match(shown, /phone hotspot/);
+  assert.match(shown, /Close/, "a player can get back to the game");
+  assert.equal(win.__wispCompat.blocked, false, "the browser is still allowed to start");
+  assert.match(win.__wispCompat.warnings.join(" "), /phone hotspot/, "it joins the warnings");
+  assert.match(win.__wispCompat.details(), /phone hotspot/, "and the copied details");
+});
+
+test("a notice goes under a panel that is already on screen, once", () => {
+  const { win, appended } = realm({ webassembly: NO_WASM });
+  assert.equal(appended.length, 1, "the gate drew the panel");
+  const inner = appended[0].childNodes[0];
+  const before = inner.childNodes.length;
+
+  win.__wispCompat.notice("No relay could carry the sign-in from this network.");
+  win.__wispCompat.notice("No relay could carry the sign-in from this network.");
+
+  assert.equal(appended.length, 1, "no second panel");
+  assert.equal(inner.childNodes.length, before + 1, "the line is added once, not twice");
+  assert.equal(win.__wispCompat.warnings.filter((w) => /sign-in from this network/.test(w)).length, 1);
+});
+
+test("the boot check puts the hotspot advice on the panel, not only in the log", () => {
+  assert.match(page, /window\.__wispCompat\.notice\(msg\)/, "the page reaches the panel");
+  assert.match(page, /notice\("No relay could carry the sign-in from this network[^"]*phone hotspot is the way round it\."\)/);
+});
+
 test("the shell does not start when the gate held the browser, and the launcher does not either", () => {
   assert.match(page, /\(async \(\) => \{\n\t*\/\* a browser that failed the compatibility gate[^]*?__wispCompat\.blocked\) return;/);
   const launcher = fs.readFileSync("index.html", "utf8");

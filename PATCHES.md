@@ -1644,7 +1644,10 @@ launcher list in waves of six, preferring relays that answered before (`wispcraf
 stopping at the first one that completes the handshake, with a 25 s budget so a network that blocks
 every relay cannot hold the panel for minutes. The client is rebuilt on the winner through the same
 `switchRelay` the join uses; when nothing passes, the log names the relay and says the network looks
-like it blocks the rest, and the panel still opens. Nothing runs when the account can still join -
+like it blocks the rest, and the compatibility panel carries the same advice with a Close button,
+because at school the console is closed - the panel is drawn even when the browser itself passes every
+check, and `window.__wispCompat.warnings` is the live list, so the line is in "Copy these details" too.
+The account panel still opens afterwards. Nothing runs when the account can still join -
 that path already checks the relay per join. If `index.html` cannot be fetched for the list, the copy
 the bundle stored (`wispcraft_relay_list`) is used instead, so a stalled fetch does not empty the
 search.
@@ -1677,7 +1680,7 @@ before and after the change to the sweep (the first version stopped after four c
 
 | simulated network | before | after |
 | --- | --- | --- |
-| every relay blocked | false, 5 sockets, no note | false, the whole list, one note naming the relay and one saying a hotspot is the way round it |
+| every relay blocked | false, 5 sockets, no note | false, the whole list, one note naming the relay and one saying a hotspot is the way round it, the same advice on the compatibility panel |
 | only `wss://mages.io/wisp/` (39th in the list) allowed | false, 5 sockets, the one usable relay never reached | true, switched to it |
 | only the default relay allowed | true, 1 socket | true, 1 socket |
 | the relay opens but answers CLOSE (cannot reach Microsoft) | false, but via the socket test that this replaced | false, the relay is named as unable to carry the sign-in |

@@ -35,7 +35,7 @@ const SERVER_HELLO = [22, 3, 3, 0, 0x30, 2, 0, 0, 0x2a, 3, 3, ...new Array(37).f
    opens the socket and then answers the CONNECT with a CLOSE, "blocked" refuses the socket */
 function harness(allow, opts = {}) {
   const sockets = [];
-  const state = { switched: [], notes: [] };
+  const state = { switched: [], notes: [], panel: [] };
   const store = new Map(Object.entries(opts.storage || {}));
   class FakeWS {
     constructor(url) {
@@ -78,7 +78,11 @@ function harness(allow, opts = {}) {
       setItem: (k, v) => store.set(k, String(v)),
       removeItem: (k) => store.delete(k),
     },
-    window: { WebSocket: FakeWS, wispcraftNote: (m) => state.notes.push(m) },
+    window: {
+      WebSocket: FakeWS,
+      wispcraftNote: (m) => state.notes.push(m),
+      __wispCompat: { notice: (m) => state.panel.push(String(m)) },
+    },
     REACH_TTL: 10 * 60 * 1000,
     REACH_TRIES: 4,
     rawSocketCtor: () => FakeWS,
@@ -130,6 +134,8 @@ test("a network that blocks every relay switches to nothing and says what that m
   const last = h.state.notes[h.state.notes.length - 1];
   assert.match(last, /no relay could carry the sign-in/);
   assert.match(last, /hotspot/, "the player is told the one way round it");
+  assert.equal(h.state.panel.length, 1, "and the same advice is put on the panel, not only in the log");
+  assert.match(h.state.panel[0], /phone hotspot/, `panel: ${JSON.stringify(h.state.panel)}`);
   /* the relay in use is asked twice (the retry), then every other relay once */
   assert.equal(h.sockets.length, LIST.length + 1, `tried the whole list (${h.sockets.length} sockets for ${LIST.length} relays)`);
 });
@@ -141,6 +147,7 @@ test("a healthy relay is kept, and it is the only relay touched", async () => {
   assert.deepEqual(h.state.switched, [], "nothing is switched");
   assert.deepEqual(h.sockets, [LIST[0]], "no other relay is asked");
   assert.ok(h.state.notes.length === 0, `unexpected notes: ${JSON.stringify(h.state.notes)}`);
+  assert.deepEqual(h.state.panel, [], "a network that works puts nothing on the panel");
 });
 
 test("a pass for this relay is trusted for three minutes, not ten", async () => {
