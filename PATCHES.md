@@ -1616,3 +1616,45 @@ sweep was checked through `probeCap()` in the same vm, not by loading the page o
   7), so nothing was taken from there.
 - **Preload tuning for WebKit.** It skips `<link rel=preload>` for the wasm on iOS because WebKit
   fetches the file twice. This launcher preloads nothing, so there is nothing to skip.
+
+## A relay this network cannot reach (2026-12-08)
+
+A school wifi (or any filter) can block the relay's own host while the rest of the internet answers.
+The client dials one relay and, because a blocked host never answers, the sign-in dies before a device
+code appears - `An error occured: the relay kept failing this request (TLS handshake) for
+login.microsoftonline.com after retrying on another relay`. The launcher (`index.html`) already probed
+its saved relay and moved to one that answers; the published `play.html` did not, so the same network
+left the game page on a dead relay.
+
+`play.html` now asks the network one question before it opens the sign-in panel: does the relay's host
+accept a WebSocket from here? The probe uses the pristine `WebSocket` constructor in a hidden frame and
+closes the socket the moment it opens, so it never touches the client's own transport (a request that
+fails every way leaves that transport stuck until a reload - see below). A relay that answers is
+remembered for ten minutes in `wispcraft_relay_open`. A relay that does not is replaced by the first
+relay on the launcher's list that answers, preferring relays that answered before
+(`wispcraft_relay_good`), trying at most four, and the client is rebuilt on it through the same
+`switchRelay` the join uses. With no relay answering, the log says so and the panel still opens.
+Nothing runs when the account can still join - that path already checks the relay per join.
+
+The second half is the stuck transport. Measured on the published page in the user's own browser: after
+several relayed requests every host failed in about 1 s with `tls handshake eof`;
+`repairRelay()` answered `true` and the next request still failed, `repairRelay(true)` never settled, a
+switch to another relay reported success and the request still failed, and only a reload brought the
+transport back. The ladder now records that a request worked (`__relayWorked`) and, after both repairs
+failed, reports the failure to the page (`__relayStuck` -> `window.wispcraftTransportStuck`). The page
+reloads through `safeReload` - which refuses while a device code is on screen, once per session for this
+reason, and when the budget or storage refuses - and only when a settings panel is on screen and a
+relayed request did work earlier in this page, so a network that never answered cannot reload in a loop.
+
+Measured 2026-12-08 in the Local browser (Chromium, the packaged one), server `127.0.0.1:8787` serving
+this tree:
+
+| saved relay at boot | result |
+| --- | --- |
+| the bundle's default | `wispcraft_relay_open` records it; panel opens; `window.wispcraftTransportStuck` is a function |
+| `wss://relay-blocked.invalid/wisp/` (NXDOMAIN, the stand-in for a filtered host) | log: `your relay (relay-blocked.invalid) did not answer on this network - looking for one that does`, then `relay relay-blocked.invalid did not answer here, so the client now uses 7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net`; `wispcraft_wispurl` and `window.wispcraft.wispUrl` both hold the new relay, the stored-bad relay is gone, the client boots, panel opens |
+
+Not measured: a real school network (none is available here), and the reload after a stuck transport
+end to end - `node --test` covers the report (one per stuck transport, none for a page that never
+reached anything) and the page's handler is only asserted in the page text. The reload path itself
+(`safeReload`) is the one the account renewal and the name fix already use.

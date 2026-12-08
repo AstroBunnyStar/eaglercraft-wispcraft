@@ -1753,6 +1753,100 @@
   }
   installProfileFetch();
 
+  /* A network that blocks the relay's own host - a school wifi is the usual one - leaves the client
+     dialing a relay that never answers, and the sign-in dies before a device code appears. The relay
+     is reached over a plain WebSocket, so this asks the network directly whether the relay host is
+     reachable, without touching the client's own transport (a request that fails every way can leave
+     that stuck until a reload). A relay that opens is kept; one that does not is swapped for the first
+     relay on the launcher's list that does. Nothing here runs when the account is usable. */
+  var OPEN_KEY = "wispcraft_relay_open", STUCK_KEY = "wispcraft_reload_transport";
+  function relayOpenCached(url) {
+    try {
+      var all = JSON.parse(localStorage.getItem(OPEN_KEY) || "{}"), at = all[url];
+      return typeof at === "number" && Date.now() - at < REACH_TTL;
+    } catch (e) { return false; }
+  }
+  function rememberOpen(url) {
+    try {
+      var all = JSON.parse(localStorage.getItem(OPEN_KEY) || "{}");
+      all[url] = Date.now();
+      localStorage.setItem(OPEN_KEY, JSON.stringify(all));
+    } catch (e) {}
+  }
+  /* the pristine constructor, and a socket that is closed the moment it opens: this asks one question
+     (does this host answer from this network) and leaves nothing behind */
+  function relayAnswers(url, timeout) {
+    return new Promise(function (finish) {
+      var done = false, ws = null, timer = null;
+      function end(ok) {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        try { if (ws) ws.close(); } catch (e) {}
+        finish(!!ok);
+      }
+      var WS = rawSocketCtor() || window.WebSocket;
+      try { ws = new WS(url); } catch (e) { return end(false); }
+      timer = setTimeout(function () { end(false); }, timeout || 3500);
+      ws.onopen = function () { end(true); };
+      ws.onerror = function () { end(false); };
+      ws.onclose = function () { end(false); };
+    });
+  }
+  function say(msg) { try { if (window.wispcraftNote) window.wispcraftNote(msg); } catch (e) {} }
+  function networkCheck() {
+    var mine = relayInUse();
+    if (relayOpenCached(mine)) return Promise.resolve(true);
+    return relayAnswers(mine, 3500).then(function (ok) {
+      if (ok) { rememberOpen(mine); return true; }
+      say("your relay (" + relayHost(mine) + ") did not answer on this network - looking for one that does");
+      return relayList().then(function (all) {
+        var good = goodRelays(), rest = [];
+        for (var i = 0; i < all.length; i++) {
+          if (all[i] !== mine && rest.indexOf(all[i]) < 0) rest.push(all[i]);
+        }
+        rest.sort(function (a, b) { return (good[b] ? 1 : 0) - (good[a] ? 1 : 0); });
+        rest = rest.slice(0, REACH_TRIES);
+        function next(k) {
+          if (k >= rest.length) return null;
+          return relayAnswers(rest[k], 3500).then(function (hit) { return hit ? rest[k] : next(k + 1); });
+        }
+        return Promise.resolve(next(0)).then(function (found) {
+          if (!found) {
+            say("no relay answered on this network - a school or public network can block them all");
+            return false;
+          }
+          return useRelay(found).then(function (applied) {
+            if (!applied.ok) {
+              try { localStorage.setItem(RELAY_KEY, mine); } catch (e) {}
+              say("relay " + relayHost(found) + " answered but the client refused it (" + applied.why + ")");
+              return false;
+            }
+            rememberOpen(found);
+            say("relay " + relayHost(mine) + " did not answer here, so the client now uses " + relayHost(found));
+            return true;
+          });
+        });
+      });
+    }).catch(function () { return false; });
+  }
+  /* the panel is opened only after the network question is answered: a relay that answers costs one
+     socket, a blocked one costs the sweep instead of a sign-in that could never have worked */
+  function begin() { networkCheck().then(start, start); }
+  /* A relay request that failed past every repair the client knows leaves its own transport stuck:
+     repair answers `true`, the next request still fails, and only a reload brings it back (measured on
+     this page, 2026-12-08). The bundle reports the last such failure here, and only after a relayed
+     request did work in this page - so a page that never reached anything does not reload. The reload
+     itself goes through safeReload, which refuses while a device code is on screen, when the reason
+     was already used this session, and when storage cannot record it. */
+  window.wispcraftTransportStuck = function () {
+    try {
+      if (!document.querySelector(".settings-ui")) return;
+      say("the relay connection is stuck - reloading the page to bring it back");
+      setTimeout(function () { safeReload(STUCK_KEY); }, 1500);
+    } catch (e) {}
+  };
+
   /* On a browser that refuses localStorage the account list lives in the shim's IndexedDB copy
      (see <storage-fallback> in wispcraft.js) and that copy is read back asynchronously. Reading
      the list first - which is what this page did - found nothing, so the client started as a Guest
@@ -1863,11 +1957,11 @@
       ensureUsername();
     } else if (renewing) {
       /* the reload after a successful renewal is the whole point; a refusal opens the panel */
-      renewing.then(function (renewed) { if (!renewed) start(); });
+      renewing.then(function (renewed) { if (!renewed) begin(); });
     } else if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", start);
+      document.addEventListener("DOMContentLoaded", begin);
     } else {
-      start();
+      begin();
     }
   });
 })();

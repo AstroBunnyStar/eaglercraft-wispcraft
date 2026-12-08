@@ -266,6 +266,6 @@ test("Renew trades the stored token, clears its working line and leaves the line
 test("the page renews a stale account before it asks for a new code", () => {
   assert.match(page, /function renewStale\(\)/, "the page has the renewal");
   assert.match(page, /var renewing = signedIn\(\) \? null : renewStale\(\);/, "it runs only when nothing is usable");
-  assert.match(page, /renewing\.then\(function \(renewed\) \{ if \(!renewed\) start\(\); \}\)/, "a refusal falls through to the sign-in panel");
+  assert.match(page, /renewing\.then\(function \(renewed\) \{ if \(!renewed\) begin\(\); \}\)/, "a refusal falls through to the network check, then the sign-in panel");
   assert.match(page, /wispcraft_renew_tried/, "one attempt per session, so a write that cannot land cannot loop");
 });

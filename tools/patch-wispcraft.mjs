@@ -1308,6 +1308,16 @@ const DESCRIBE_NEW =
 
 /* `LA` used to rebuild the multiplexor once and send again; a relay that drops every handshake needs
    a second repair, and the second one may finish on a different relay entirely. */
+/* A failure the ladder cannot repair leaves the client's own transport stuck: `repairRelay` answers
+   `true`, the next request still fails on every host, and only a reload brings it back (measured on
+   the published page, 2026-12-08 - a switch to another relay failed too). The ladder now reports that
+   last failure to the page, which alone knows whether a reload is safe at this moment; a request that
+   did work earlier in the page is the proof that the network itself is not simply dead, so a page that
+   never reached anything does not reload. */
+const STUCK_HELPERS =
+  "function __relayWorked(){try{A.__relayOk=1}catch(_){}}" +
+  "function __relayStuck(__e){try{A.__relayStuck=(A.__relayStuck||0)+1;" +
+  "if(A.__relayOk&&typeof window!==\"undefined\"&&typeof window.wispcraftTransportStuck===\"function\")window.wispcraftTransportStuck(__e)}catch(_){}}";
 const LA_TAIL_OLD = "try{await A.repairRelay()}catch(_){}return await __f()}}";
 const LA_TAIL_NEW =
   "for(var __n=0;__n<2;__n++){try{await __relayRepair(__n>0)}catch(_){}try{return await __f()}" +
@@ -1315,12 +1325,40 @@ const LA_TAIL_NEW =
   "if(__e2&&__e2.__wispDeadline&&!__safe)throw __e2;" +
   "if(!(__e2&&__e2.__wispDeadline)&&!/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m2))throw __e2;" +
   "if(__n===1)throw __e2;await new Promise(function(r){setTimeout(r,250)})}}}}";
+const LA_TAIL_V2 =
+  "for(var __n=0;__n<2;__n++){try{await __relayRepair(__n>0)}catch(_){}try{var __r2=await __f();__relayWorked();return __r2}" +
+  "catch(__e2){var __m2=String((__e2&&__e2.message)||__e2);" +
+  "if(__e2&&__e2.__wispDeadline&&!__safe)throw __e2;" +
+  "if(!(__e2&&__e2.__wispDeadline)&&!/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m2))throw __e2;" +
+  "if(__n===1){__relayStuck(__e2);throw __e2}await new Promise(function(r){setTimeout(r,250)})}}}}";
+const LA_TAIL_LIVE =
+  "for(var __n=0;__n<2;__n++){try{await __relayRepair(__n>0)}catch(_){}try{return await __f()}" +
+  "catch(__e2){try{__e2.__wispUrl=A}catch(_){}var __m2=String((__e2&&__e2.message)||__e2);" +
+  "if(__e2&&__e2.__wispDeadline&&!__safe)throw __e2;" +
+  "if(!(__e2&&__e2.__wispDeadline)&&!/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m2))throw __e2;" +
+  "if(__n===1)throw __e2;await new Promise(function(r){setTimeout(r,250)})}}}}";
+const LA_TAIL_LIVE_V2 =
+  "for(var __n=0;__n<2;__n++){try{await __relayRepair(__n>0)}catch(_){}try{var __r2=await __f();__relayWorked();return __r2}" +
+  "catch(__e2){try{__e2.__wispUrl=A}catch(_){}var __m2=String((__e2&&__e2.message)||__e2);" +
+  "if(__e2&&__e2.__wispDeadline&&!__safe)throw __e2;" +
+  "if(!(__e2&&__e2.__wispDeadline)&&!/MuxTaskEnded|Multiplexor task ended|tls handshake eof|UnexpectedEof/.test(__m2))throw __e2;" +
+  "if(__n===1){__relayStuck(__e2);throw __e2}await new Promise(function(r){setTimeout(r,250)})}}}}";
 
-if (js.includes("function __relayRepair(") && js.includes(REPAIR_NEW) && js.includes(LA_TAIL_NEW)) {
+if (js.includes("function __relayRepair(") && js.includes(REPAIR_NEW) && js.includes(LA_TAIL_LIVE_V2)) {
   lines.push("[ok]   a relay fault is one ladder: repair, rotate to another relay, retry");
+} else if (js.includes("function __relayRepair(") && js.includes(REPAIR_NEW) && js.includes(LA_TAIL_LIVE)) {
+  /* the shape this patch ships in the bundle the page loads: the failing request already carries its
+     URL (patch 24), so the plain LA_TAIL_NEW text is not what is in the file any more */
+  js = js.split(LA_TAIL_LIVE).join(LA_TAIL_LIVE_V2);
+  changed++;
+  lines.push("[fix]  a relay fault the ladder cannot repair reports the stuck transport to the page");
+} else if (js.includes("function __relayRepair(") && js.includes(REPAIR_NEW) && js.includes(LA_TAIL_NEW)) {
+  js = js.split(LA_TAIL_NEW).join(LA_TAIL_V2);
+  changed++;
+  lines.push("[fix]  a relay fault the ladder cannot repair reports the stuck transport to the page");
 } else if (js.includes(REPAIR_OLD) && js.includes(LA_TAIL_OLD)) {
   js = js.replace(REPAIR_OLD, RELAY_HELPERS + REPAIR_NEW);
-  js = js.split(LA_TAIL_OLD).join(LA_TAIL_NEW);
+  js = js.split(LA_TAIL_OLD).join(LA_TAIL_V2);
   changed++;
   lines.push("[fix]  a relay fault now repairs twice and can finish on another relay");
 } else if (js.includes("A.__relayFault=function(") && !js.includes("function __relayRepair(")) {
@@ -1333,6 +1371,33 @@ if (js.includes("function __relayRepair(") && js.includes(REPAIR_NEW) && js.incl
   lines.push("[fix]  the relay fetch repairs the multiplexor instead of calling the shadowed name");
 } else {
   lines.push("[skip] relay ladder: the repair helper or the relay fetch was not in the expected shape");
+}
+
+/* the two helpers the ladder calls have to exist before it can run: without them a repaired request
+   throws a ReferenceError instead of returning, which is the one way this patch could break a bundle */
+if (!js.includes("function __relayStuck(")) {
+  if (js.includes(RELAY_REPAIR_FN)) {
+    js = js.replace(RELAY_REPAIR_FN, RELAY_REPAIR_FN + STUCK_HELPERS);
+    changed++;
+    lines.push("[fix]  the relay ladder reports a transport it could not repair");
+  } else {
+    lines.push("[skip] stuck transport report: the module-scope relay helper was not found");
+  }
+}
+
+/* a request that works on its first attempt never reaches the ladder, so the page's "something did
+   work here" proof has to be recorded on that path too - otherwise a transport that wedged after a
+   healthy start would look exactly like a network that never answered, and the page would not reload */
+const LA_SUCCESS_OLD = "try{return await __f()}catch(e){try{e.__wispUrl=A}catch(_){}";
+const LA_SUCCESS_NEW = "try{var __r0=await __f();__relayWorked();return __r0}catch(e){try{e.__wispUrl=A}catch(_){}";
+if (js.includes(LA_SUCCESS_NEW)) {
+  lines.push("[ok]   a relayed request that works on its first attempt is remembered");
+} else if (js.includes(LA_SUCCESS_OLD) && js.includes("function __relayStuck(")) {
+  js = js.split(LA_SUCCESS_OLD).join(LA_SUCCESS_NEW);
+  changed++;
+  lines.push("[fix]  a relayed request that works on its first attempt is remembered");
+} else {
+  lines.push("[skip] first-attempt success: the relay fetch was not in the expected shape");
 }
 
 /* the rotation helper and the repair ladder in one place, whatever shape the bundle arrived in: an

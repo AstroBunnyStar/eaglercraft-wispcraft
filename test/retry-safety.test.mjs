@@ -46,6 +46,10 @@ function harness(fetchImpl) {
     Promise, String, Error, JSON, URLSearchParams, Object, Array, console,
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
+    /* the ladder's two report helpers live at module scope in the bundle; what they report is covered
+       in relay-stress.test.mjs, and this suite is about which request may be sent again */
+    __relayWorked: () => {},
+    __relayStuck: () => {},
   };
   vm.createContext(ctx);
   vm.runInContext(`${relayFetch}\nglobalThis.__la = LA;`, ctx);

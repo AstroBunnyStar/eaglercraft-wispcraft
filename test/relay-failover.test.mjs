@@ -290,3 +290,21 @@ test("relay failover: sequential sweep, a refused switch, and the join-only chec
   }
 
 });
+
+/* A network that blocks the relay's host - a school wifi is the usual one - leaves the page on a relay
+   that never answers, and the sign-in dies before a device code appears. The page now asks the network
+   whether the relay answers before it opens the sign-in panel, and moves to a relay that does. */
+test("the page asks the network whether the relay answers before it opens the panel", () => {
+  assert.ok(html.includes("function networkCheck()"), "the page has the network check");
+  assert.match(html, /function begin\(\) \{ networkCheck\(\)\.then\(start, start\); \}/,
+    "the panel opens after the answer, even when the check itself fails");
+  assert.match(html, /} else if \(document\.readyState === "loading"\) \{\n      document\.addEventListener\("DOMContentLoaded", begin\);/,
+    "a plain visit goes through it");
+  assert.match(html, /renewing\.then\(function \(renewed\) \{ if \(!renewed\) begin\(\); \}\)/,
+    "so does a refused renewal");
+  assert.match(html, /rest\.sort\(function \(a, b\) \{ return \(good\[b\] \? 1 : 0\) - \(good\[a\] \? 1 : 0\); \}\)/,
+    "a relay that answered before is tried first");
+  assert.match(html, /window\.wispcraftTransportStuck = function \(\)/,
+    "the page handles a transport the ladder could not repair");
+  assert.match(html, /safeReload\(STUCK_KEY\)/, "and reloads through the guarded path, not location.reload");
+});
