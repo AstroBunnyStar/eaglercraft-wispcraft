@@ -36,6 +36,13 @@ const laEnd = js.indexOf("async function __authRetry(", laAt);
 if (laAt < 0 || laEnd < 0) throw new Error("could not extract the relay fetch");
 const relayFetch = js.slice(laAt, laEnd);
 
+/* the two helpers the ladder calls back out through: one records that a request did work in this
+   page, the other tells the page that the transport is stuck - which only a reload cures */
+const stuckAt = js.indexOf("function __relayWorked(){");
+const stuckEnd = js.indexOf("A.__relayFault=function(", stuckAt);
+if (stuckAt < 0 || stuckEnd < 0) throw new Error("the stuck-transport helpers are not in the bundle");
+const stuckHelpers = js.slice(stuckAt, stuckEnd);
+
 /* the deadline helper decides when a restore has taken too long: a fake clock and a fake channel let
    it do that inside a test instead of after eight real seconds */
 const clock = { now: 0 };
@@ -307,6 +314,7 @@ test("rotation gives up when no other relay answers, instead of looping", async 
 function fetchHarness(plan) {
   const calls = [];
   const repairs = [];
+  const stuck = [];
   const ctx = {
     Promise, String, Error, Object, Array, JSON, URLSearchParams, console,
     /* the 20 s deadline is captured, never fired - this suite is about transport faults, not stalls;
@@ -319,10 +327,12 @@ function fetchHarness(plan) {
     /* the bundle's module-scope helper, which is what `LA` calls: inside `LA` the name `A` is the
        request's URL, so a direct `A.repairRelay` there could only throw */
     __relayRepair: (rotate) => { repairs.push(!!rotate); return Promise.resolve(true); },
+    /* the page's own handler: what it does with the report is its business, that it is told is not */
+    window: { wispcraftTransportStuck: (error) => stuck.push(error) },
   };
   vm.createContext(ctx);
-  vm.runInContext(`${relayFetch}\nglobalThis.__la = LA;`, ctx);
-  return { la: ctx.__la, calls, repairs };
+  vm.runInContext(`${relayFetch}\n${stuckHelpers}\nglobalThis.__la = LA;`, ctx);
+  return { la: ctx.__la, calls, repairs, stuck };
 }
 
 const JOIN = "https://sessionserver.mojang.com/session/minecraft/join";
@@ -351,6 +361,23 @@ test("the relay fetch repairs through a name its own parameter cannot shadow", (
   const la = js.slice(js.indexOf("async function LA(A,I){"), js.indexOf("async function __authRetry("));
   assert.match(la, /await __relayRepair\(__n>0\)/, "the ladder calls the helper");
   assert.doesNotMatch(la, /await A\.repairRelay\(/, "and never the shadowed name");
+});
+
+test("a transport the ladder cannot repair is reported to the page once", async () => {
+  /* the page reloads itself on this report, so it is only for a transport that worked in this page and
+     then stopped: the first request proves the network is not simply dead */
+  const h = fetchHarness((n) => (n === 1 ? Promise.resolve({ ok: true }) : Promise.reject(new Error(TLS_EOF))));
+  const first = await h.la(JOIN, { method: "GET" });
+  assert.equal(first.ok, true);
+  await assert.rejects(h.la(JOIN, POST()), /tls handshake eof/);
+  assert.equal(h.stuck.length, 1, `reported ${h.stuck.length} times`);
+  assert.equal(h.calls.length, 4, `sent ${h.calls.length} times`);
+});
+
+test("a page that never reached the relay is not reported, so it cannot reload in a loop", async () => {
+  const h = fetchHarness(() => Promise.reject(new Error(TLS_EOF)));
+  await assert.rejects(h.la(JOIN, POST()), /tls handshake eof/);
+  assert.equal(h.stuck.length, 0, `reported ${h.stuck.length} times`);
 });
 
 test("a server answer in the middle of a storm is not retried", async () => {
