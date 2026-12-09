@@ -14,7 +14,9 @@
  *   - a miss the launcher just recorded is trusted, and one older than two minutes is swept again;
  *   - a relay that passed here before is reached in the first wave, not the ninth;
  *   - an offline device asks nothing and asks again when the link comes back;
- *   - a search says what it is doing, and takes the line down when it ends.
+ *   - a search says what it is doing, and takes the line down when it ends;
+ *   - a slow link gives each relay longer, and the sweep budget grows with that timeout, so the tail
+ *     of the list is still asked.
  * Run with: node --test
  */
 import test from "node:test";
@@ -47,6 +49,8 @@ function harness(allow, opts = {}) {
   const listeners = { online: [] };
   const store = new Map(Object.entries(opts.storage || {}));
   const navigator = { onLine: opts.online !== false };
+  /* the browser's link estimate: the launcher scales its probe budgets by it, and the page now does too */
+  if (opts.rtt) navigator.connection = { rtt: opts.rtt, effectiveType: "3g" };
   /* the status line is one div the page adds and removes; the stub keeps it findable by id so a test
      can say both that it was drawn and that it was taken down */
   const boxes = new Map();
@@ -91,7 +95,7 @@ function harness(allow, opts = {}) {
         } else {
           this.onmessage({ data: Uint8Array.from([0x04, 1, 0, 0, 0]).buffer });
         }
-      }, 2);
+      }, opts.answerAt || 2);
     }
     close() { this.readyState = 3; }
   }
@@ -100,8 +104,12 @@ function harness(allow, opts = {}) {
     Promise, String, Number, Object, Array, JSON, Error, Uint8Array, Date, atob, console,
     /* the deadlines and the backoff are compressed so the suite stays quick, and they stay in order:
        a 4 s probe answers at 60 ms (a timer can be late under load, so it stays well clear of the
-       network's 2 ms), the 25 s sweep budget at 1.2 s, the 800 ms backoff at 1 ms */
-    setTimeout: (fn, ms) => setTimeout(fn, ms >= 20000 ? 1200 : ms >= 3000 ? 60 : 1),
+       network's 2 ms), the 25 s sweep budget at 1.2 s, the 800 ms backoff at 1 ms. `scale` divides
+       every deadline by the same number instead, so a race between one timeout and one answer keeps
+       its shape. */
+    setTimeout: opts.scale
+      ? (fn, ms) => setTimeout(fn, Math.max(1, Math.round(ms / opts.scale)))
+      : (fn, ms) => setTimeout(fn, ms >= 20000 ? 1200 : ms >= 3000 ? 60 : 1),
     clearTimeout,
     document: doc,
     navigator,
@@ -132,7 +140,7 @@ function harness(allow, opts = {}) {
     },
   };
   vm.createContext(ctx);
-  vm.runInContext(`${pageCode}\nglobalThis.__networkCheck = networkCheck;`, ctx);
+  vm.runInContext(`${pageCode}\nglobalThis.__networkCheck = networkCheck; globalThis.__sweepTimeout = sweepTimeout;`, ctx);
   return {
     check: () => ctx.__networkCheck(),
     sockets,
@@ -141,6 +149,8 @@ function harness(allow, opts = {}) {
     navigator,
     doc,
     live: () => live,
+    /* the probe timeout the page chose for this link, in milliseconds */
+    timeout: () => ctx.__sweepTimeout(),
     /* the browser's `online` event: the device is back on a network, and the page hears it */
     online: () => {
       navigator.onLine = true;
@@ -194,9 +204,29 @@ test("a network that blocks every relay switches to nothing and says what that m
 test("the whole list is swept, not the first 25 seconds of it", () => {
   /* nine waves of six at four seconds is 36 s: a flat 25 s budget ended the search in the tail */
   assert.match(pageCode,
-    /Math\.max\(SWEEP_FLOOR, Math\.ceil\(total \/ SWEEP_WAVE\) \* \(SWEEP_TIMEOUT \+ 600\)\)/,
+    /Math\.max\(SWEEP_FLOOR, Math\.ceil\(total \/ SWEEP_WAVE\) \* \(timeout \+ 600\)\)/,
     "the budget covers one timeout per wave, so the last relay is asked");
-  assert.match(pageCode, /var SWEEP_WAVE = 6, SWEEP_TIMEOUT = 4000, SWEEP_FLOOR = 25000;/);
+  assert.match(pageCode, /var SWEEP_WAVE = 6, SWEEP_TIMEOUT = 4000, SWEEP_FLOOR = 25000, SWEEP_CAP = 15000;/);
+  assert.match(pageCode, /var timeout = sweepTimeout\(\);\n    var deadline = Date\.now\(\) \+ Math\.max\(/,
+    "and that timeout is this link's, so a longer probe keeps the same number of waves");
+});
+
+test("a slow link gets a longer probe timeout, and the sweep budget grows with it", async () => {
+  /* At 400 ms the launcher gives a relay 12 s, not 4 s: the CONNECT and the TLS hello both wait on
+     the link. The page kept a fixed 4 s whatever the link, so a good relay that needed six seconds was
+     called dead. Here the clock is divided by 200 and the relay answers at 30 ms, which is after the
+     old 20 ms timeout and before the link-aware 60 ms one. */
+  const allowed = LIST[45];
+  const h = harness((url) => (url === allowed ? "signin" : "blocked"), {
+    rtt: 400, scale: 200, answerAt: 30,
+  });
+  assert.equal(await h.check(), true, "a relay that needs six seconds on a 400 ms link is not called dead");
+  assert.deepEqual(h.state.switched, [allowed]);
+
+  assert.equal(h.timeout(), 12000, "400 ms round trips get three times the 4 s, as in the launcher");
+  assert.equal(harness(() => "blocked", { rtt: 50 }).timeout(), 4000, "a 50 ms link keeps the measured 4 s");
+  assert.equal(harness(() => "blocked", { rtt: 2000 }).timeout(), 12000, "the scale stops at three");
+  assert.equal(harness(() => "blocked", { rtt: 0 }).timeout(), 4000, "a zero estimate means unknown");
 });
 
 test("a healthy relay is kept, and it is the only relay touched", async () => {

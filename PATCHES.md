@@ -1766,3 +1766,35 @@ Not measured: the reload after a stuck transport end to end - `node --test` cove
 per stuck transport, none for a page that never reached anything) and the page's handler is only
 asserted in the page text. The reload path itself (`safeReload`) is the one the account renewal and
 the name fix already use.
+
+### The page's own sweep kept a 4 s probe timeout on any link (2026-12-09)
+
+`play.html`'s boot sweep asked every relay with `signinAnswers(url, SWEEP_TIMEOUT)` - a fixed 4 s -
+while the launcher's probes scale with the link through `timeBudget()`. On a 400 ms link a relay needs
+more than 4 s for the CONNECT and the TLS hello, so the page called working relays dead and told the
+player that no relay could carry the sign-in.
+
+The fixed 4 s was also the only reason the sweep's deadline covered the list: nine waves of six at
+4.6 s each is 41.4 s, and the budget was 41.4 s. Raising the timeout alone would have ended the search
+in the tail, so the two had to change together.
+
+Measured in the boot harness with real timers, a 400 ms link and the launcher's 53 relays:
+
+| case | probe timeout | answer | relays asked |
+| --- | --- | --- | --- |
+| old page, one relay answers at 6 s | 4 s | "no relay" after 4,975 ms | 53 of 53, the working one called dead |
+| new page, same network | 12 s | that relay, after 6,950 ms | 50 of 53 |
+| old budget, 12 s probe, every relay hangs | 12 s | after 56,871 ms | 24 of 53 |
+| new budget, same network | 12 s | after 132,914 ms | 53 of 53 |
+
+The page now has `sweepTimeout()`, which keeps the launcher's rule: below 100 ms nothing changes, the
+budget scales with `navigator.connection.rtt` up to three times, and the result stops at 15 s. The
+sweep budget is `max(SWEEP_FLOOR, ceil(total / SWEEP_WAVE) * (sweepTimeout() + 600))` - one link-aware
+timeout per wave - so a slow link gives each relay longer and still asks the last one. A list where
+every relay hangs now costs about two minutes on a 400 ms link instead of about one, and reports every
+relay.
+
+`test/boot-relay-sweep.test.mjs` gains `rtt`, `scale` and `answerAt` options. The new case divides the
+clock by 200 and answers at 30 ms, which is after the old 20 ms timeout and before the new 60 ms one,
+so it fails on the old page and passes on the new one. The structural test pins the budget to
+`sweepTimeout()`.
