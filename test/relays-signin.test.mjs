@@ -486,6 +486,30 @@ test("the launch backstop covers the whole list, so a hang is not read as \"noth
     `${startedUrls.size} of ${relays.LIST.length} relays were asked before the answer`);
 });
 
+test("probeAll's deadline is one relay chain per wave, so a slow link keeps the tail", async () => {
+  /* A 400 ms link triples every budget, and every relay here hangs: the traffic test costs 12 s, its
+     retry 3 s, then the handshake test 12 s and its retry 3 s - about 30 s for one relay. A deadline
+     of one probe timeout per wave (12.5 s) answered with a quarter of the list, which is what
+     tools/probe-relay.mjs reported as the network's verdict. */
+  resetSockets();
+  scenario = { signin: [], traffic: [], mc: [] };
+  signinAttempts = 0;
+  trafficAttempts = 0;
+  mcAttempts = 0;
+  const relays = load({ scale: 40, connection: { rtt: 400 } });
+  hangUrls = new Set(relays.LIST);
+  let all;
+  try {
+    all = await relays.probeAll(4000);
+  } finally {
+    hangUrls = new Set();
+  }
+
+  assert.equal(all.length, relays.LIST.length,
+    `${all.length} of ${relays.LIST.length} relays came back before the sweep gave up`);
+  assert.ok(all.every((r) => r && r.ok === false), "each one is a settled failure, not a missing entry");
+});
+
 test("probeAll still reports one verdict per relay, a wave at a time", async () => {
   const hello = [packet(DATA, 1, serverHello())];
   scenario = { signin: Array.from({ length: 140 }, () => hello), traffic: Array(140).fill(true) };
