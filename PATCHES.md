@@ -1641,8 +1641,8 @@ because the usual strict-network case is the same page opened at home and then a
 ten-minute pass would be trusted and the sign-in would fail. A relay that does not pass is retried
 once (the launcher retries a handshake for the same reason) and then the page walks the whole
 launcher list in waves of six, preferring relays that answered before (`wispcraft_relay_good`) and
-stopping at the first one that completes the handshake, with a 25 s budget so a network that blocks
-every relay cannot hold the panel for minutes. The client is rebuilt on the winner through the same
+stopping at the first one that completes the handshake, under a budget of one timeout per wave so the
+search reaches the last name (see below). The client is rebuilt on the winner through the same
 `switchRelay` the join uses; when nothing passes, the log names the relay and says the network looks
 like it blocks the rest, and the compatibility panel carries the same advice with a Close button,
 because at school the console is closed - the panel is drawn even when the browser itself passes every
@@ -1687,9 +1687,40 @@ before and after the change to the sweep (the first version stopped after four c
 | the same page opened at home, then at school five minutes later | the ten-minute pass was trusted, so the dead relay was kept | the pass expired, the relay is tested and replaced |
 
 The sweep asks a third party for up to 53 sockets when nothing works; each relay is a single TLS
-ClientHello, the waves are six at a time, and the budget stops it at 25 s. A real school network was
-still not available, so what the filter does to the page itself (a blocked `github.io`, a captive
-portal) is not measured here.
+ClientHello and the waves are six at a time. A real school network was still not available, so what
+the filter does to the page itself (a blocked `github.io`, a captive portal) is not measured here.
+
+### Six follow-ups, ranked (2026-12-09)
+
+`test/boot-relay-sweep.test.mjs` (13 cases) and `test/launch.test.mjs` cover all six. Ranked by what
+they save a player on a strict network:
+
+1. **The search now covers the whole list.** The budget was a flat 25 s, and nine waves of six at 4 s
+   is 36 s: the search ended at about the 37th of 53 relays, so the one relay a network allows in the
+   tail was never asked. The budget is `Math.max(25000, ceil(total / 6) * 4600)` - 41 s for 53 relays -
+   so the last name is asked, and a network that hangs on every socket still stops.
+2. **A signed-in player needs traffic, not the handshake.** A classroom filter often blocks the
+   sign-in server alone while the relay itself carries the game. The page now skips the handshake test
+   when an account entry with a token exists - the token is never decoded - and leaves the relay in use.
+   Measured in the harness: a relay that answers the CONNECT with a CLOSE is kept, 0 sockets opened.
+3. **The launcher's "nothing works" verdict is read by the page.** `index.html` records
+   `wispcraft_no_relay` when nothing can sign in and a signed-out player is launching; `play.html`
+   reads it for two minutes and says what it means instead of sweeping the same 53 names again.
+   Measured: a 30 s-old miss costs 0 sockets, a 3 min-old one is swept again.
+4. **The wait is explained.** A line at the bottom left says `Checking your relay (host)...`, then
+   `Looking for one that can: 12 of 53` as each wave goes out, and is removed when the answer is in,
+   on the success path and the failure path alike. Half a minute of black screen reads as a broken page.
+5. **The order favours what worked here before.** Relays that completed the handshake on this machine
+   go first, newest first, for 30 days (`wispcraft_signin_relay`, which keeps the timestamps), then
+   relays that answered (`wispcraft_relay_good`), then the launcher's order. `wispcraft_relay_good`
+   now ages out after 7 days instead of living forever, so a dead relay cannot sit in front of every
+   search. Measured: a relay remembered from an hour ago, 46th in the list, was reached in the first
+   wave - 8 sockets instead of 47.
+6. **Offline is said at once, and the question is asked again.** A device with no link gets one note
+   (`this device is offline - the relay cannot be tested until the network is back`) and no sockets,
+   instead of a sweep that blames 53 relays. The browser's `online` event clears the recorded miss and
+   asks once more - no reload, and never in a loop. Measured: offline costs 0 sockets, and the `online`
+   event then switched to the relay the network allows.
 
 Not measured: the reload after a stuck transport end to end - `node --test` covers the report (one
 per stuck transport, none for a page that never reached anything) and the page's handler is only

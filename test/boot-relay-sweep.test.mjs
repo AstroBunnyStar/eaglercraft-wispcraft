@@ -9,7 +9,12 @@
  *     that relay sits (the first sweep stopped after four candidates and missed it);
  *   - a relay whose socket opens but whose handshake fails is not accepted;
  *   - a network that blocks every relay switches to nothing and says what that means;
- *   - a healthy relay is kept, and it is the only relay touched.
+ *   - a healthy relay is kept, and it is the only relay touched;
+ *   - a signed-in player keeps the relay in use without a handshake, because a join needs traffic;
+ *   - a miss the launcher just recorded is trusted, and one older than two minutes is swept again;
+ *   - a relay that passed here before is reached in the first wave, not the ninth;
+ *   - an offline device asks nothing and asks again when the link comes back;
+ *   - a search says what it is doing, and takes the line down when it ends.
  * Run with: node --test
  */
 import test from "node:test";
@@ -31,12 +36,37 @@ const LIST = [...launcher.matchAll(/"(wss:\/\/[^"]+)"/g)]
 /* a minimal record header that tlsVerdict reads as a ServerHello */
 const SERVER_HELLO = [22, 3, 3, 0, 0x30, 2, 0, 0, 0x2a, 3, 3, ...new Array(37).fill(7)];
 
+const STATUS_ID = "wisp_relay_status";
+const NO_RELAY = "wispcraft_no_relay";
+
 /* `allow(url)` decides what the network does with a relay: "signin" completes the handshake, "open"
    opens the socket and then answers the CONNECT with a CLOSE, "blocked" refuses the socket */
 function harness(allow, opts = {}) {
   const sockets = [];
-  const state = { switched: [], notes: [], panel: [] };
+  const state = { switched: [], notes: [], panel: [], status: [] };
+  const listeners = { online: [] };
   const store = new Map(Object.entries(opts.storage || {}));
+  const navigator = { onLine: opts.online !== false };
+  /* the status line is one div the page adds and removes; the stub keeps it findable by id so a test
+     can say both that it was drawn and that it was taken down */
+  const boxes = new Map();
+  const doc = {
+    body: {
+      appendChild(el) { el.parentNode = doc.body; boxes.set(el.id, el); },
+      removeChild(el) { boxes.delete(el.id); el.parentNode = null; },
+    },
+    documentElement: { appendChild(el) { el.parentNode = doc.body; boxes.set(el.id, el); } },
+    getElementById: (id) => boxes.get(id) || null,
+    createElement: (tag) => {
+      let text = "";
+      const el = { tagName: String(tag).toUpperCase(), id: "", style: { cssText: "" }, parentNode: null };
+      Object.defineProperty(el, "textContent", {
+        get: () => text,
+        set: (v) => { text = String(v); state.status.push(text); },
+      });
+      return el;
+    },
+  };
   class FakeWS {
     constructor(url) {
       this.url = String(url);
@@ -73,6 +103,8 @@ function harness(allow, opts = {}) {
        network's 2 ms), the 25 s sweep budget at 1.2 s, the 800 ms backoff at 1 ms */
     setTimeout: (fn, ms) => setTimeout(fn, ms >= 20000 ? 1200 : ms >= 3000 ? 60 : 1),
     clearTimeout,
+    document: doc,
+    navigator,
     localStorage: {
       getItem: (k) => (store.has(k) ? store.get(k) : null),
       setItem: (k, v) => store.set(k, String(v)),
@@ -82,6 +114,9 @@ function harness(allow, opts = {}) {
       WebSocket: FakeWS,
       wispcraftNote: (m) => state.notes.push(m),
       __wispCompat: { notice: (m) => state.panel.push(String(m)) },
+      addEventListener: (name, fn) => {
+        (listeners[name] || (listeners[name] = [])).push(fn);
+      },
     },
     REACH_TTL: 10 * 60 * 1000,
     REACH_TRIES: 4,
@@ -98,8 +133,23 @@ function harness(allow, opts = {}) {
   };
   vm.createContext(ctx);
   vm.runInContext(`${pageCode}\nglobalThis.__networkCheck = networkCheck;`, ctx);
-  return { check: () => ctx.__networkCheck(), sockets, state, live: () => live };
+  return {
+    check: () => ctx.__networkCheck(),
+    sockets,
+    state,
+    store,
+    navigator,
+    doc,
+    live: () => live,
+    /* the browser's `online` event: the device is back on a network, and the page hears it */
+    online: () => {
+      navigator.onLine = true;
+      for (const fn of listeners.online || []) fn();
+    },
+  };
 }
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test("a network that allows one relay out of the whole list still finds it", async () => {
   /* the strict case: everything filtered except one entry - here a relay far down the launcher's list */
@@ -138,6 +188,15 @@ test("a network that blocks every relay switches to nothing and says what that m
   assert.match(h.state.panel[0], /phone hotspot/, `panel: ${JSON.stringify(h.state.panel)}`);
   /* the relay in use is asked twice (the retry), then every other relay once */
   assert.equal(h.sockets.length, LIST.length + 1, `tried the whole list (${h.sockets.length} sockets for ${LIST.length} relays)`);
+  assert.equal(h.store.get(NO_RELAY) !== undefined, true, "the miss is recorded for the page that comes next");
+});
+
+test("the whole list is swept, not the first 25 seconds of it", () => {
+  /* nine waves of six at four seconds is 36 s: a flat 25 s budget ended the search in the tail */
+  assert.match(pageCode,
+    /Math\.max\(SWEEP_FLOOR, Math\.ceil\(total \/ SWEEP_WAVE\) \* \(SWEEP_TIMEOUT \+ 600\)\)/,
+    "the budget covers one timeout per wave, so the last relay is asked");
+  assert.match(pageCode, /var SWEEP_WAVE = 6, SWEEP_TIMEOUT = 4000, SWEEP_FLOOR = 25000;/);
 });
 
 test("a healthy relay is kept, and it is the only relay touched", async () => {
@@ -148,6 +207,17 @@ test("a healthy relay is kept, and it is the only relay touched", async () => {
   assert.deepEqual(h.sockets, [LIST[0]], "no other relay is asked");
   assert.ok(h.state.notes.length === 0, `unexpected notes: ${JSON.stringify(h.state.notes)}`);
   assert.deepEqual(h.state.panel, [], "a network that works puts nothing on the panel");
+});
+
+test("a signed-in player keeps the relay without a handshake", async () => {
+  /* the classroom case: the sign-in server is filtered, the relay is not, and the player already has an
+     account - a join needs traffic, not a device code, so sweeping would cost fifty sockets for nothing */
+  const h = harness(() => "open", {
+    storage: { wispcraft_accounts: JSON.stringify([{ username: "someone", token: "t" }]) },
+  });
+  assert.equal(await h.check(), true, "the relay is left alone");
+  assert.deepEqual(h.sockets, [], "not one socket is opened");
+  assert.deepEqual(h.state.panel, [], "and nothing is said about a network that works");
 });
 
 test("a pass for this relay is trusted for three minutes, not ten", async () => {
@@ -163,6 +233,67 @@ test("a pass for this relay is trusted for three minutes, not ten", async () => 
   });
   assert.equal(await stale.check(), true);
   assert.deepEqual(stale.sockets, [LIST[0]], "a five-minute-old pass is tested again");
+});
+
+test("a miss the launcher just recorded is trusted, so the same list is not swept twice", async () => {
+  const h = harness(() => "blocked", {
+    storage: { [NO_RELAY]: JSON.stringify({ at: Date.now() - 30 * 1000 }) },
+  });
+  assert.equal(await h.check(), false);
+  assert.deepEqual(h.sockets, [], "not one socket is opened on the answer the launcher already had");
+  assert.equal(h.state.panel.length, 1, "the player still sees what it means");
+  assert.match(h.state.panel[0], /phone hotspot/);
+});
+
+test("a miss older than two minutes is swept again", async () => {
+  /* a network is not a permanent property of the machine: a phone hotspot, a bus, a new day */
+  const allowed = LIST[5];
+  const h = harness((url) => (url === allowed ? "signin" : "blocked"), {
+    storage: { [NO_RELAY]: JSON.stringify({ at: Date.now() - 3 * 60 * 1000 }) },
+  });
+  assert.equal(await h.check(), true, "the old verdict does not hold the page back");
+  assert.deepEqual(h.state.switched, [allowed]);
+  assert.equal(h.store.has(NO_RELAY), false, "and the stale miss is cleared");
+});
+
+test("a relay that passed here before is reached in the first wave, not the ninth", async () => {
+  /* the second day at school: yesterday's winner is remembered for a month, so its name goes first */
+  const winner = LIST[45];
+  const h = harness((url) => (url === winner ? "signin" : "blocked"), {
+    storage: { wispcraft_signin_relay: JSON.stringify({ [winner]: Date.now() - 60 * 60 * 1000 }) },
+  });
+  assert.equal(await h.check(), true);
+  assert.deepEqual(h.state.switched, [winner]);
+  assert.ok(h.sockets.length <= 9,
+    `the winner cost a retry and one wave: ${h.sockets.length} sockets for ${LIST.length} relays`);
+});
+
+test("an offline device asks nothing and asks again when the link comes back", async () => {
+  const allowed = LIST[2];
+  const h = harness((url) => (url === allowed ? "signin" : "blocked"), { online: false });
+  assert.equal(await h.check(), false, "there is nothing to test without a link");
+  assert.deepEqual(h.sockets, [], "no relay is blamed for a cable");
+  assert.match(h.state.notes[0], /offline/, `note: ${JSON.stringify(h.state.notes)}`);
+
+  h.online();
+  await wait(700);
+  assert.deepEqual(h.state.switched, [allowed], "the question is asked again, once, without a reload");
+  assert.equal(h.live(), allowed);
+});
+
+test("a search says what it is doing and takes the line down when it ends", async () => {
+  const h = harness(() => "blocked");
+  const ok = await h.check();
+  assert.equal(ok, false);
+  assert.ok(h.state.status.some((s) => /Checking your relay/.test(s)),
+    `the wait is explained from the start: ${JSON.stringify(h.state.status.slice(0, 3))}`);
+  assert.ok(h.state.status.some((s) => /Looking for one that can: 0 of \d+/.test(s)),
+    `the search counts its way through the list: ${JSON.stringify(h.state.status.slice(0, 6))}`);
+  assert.equal(h.doc.getElementById(STATUS_ID), null, "and the line is gone when the answer is in");
+
+  const done = harness((url) => (url === LIST[0] ? "signin" : "blocked"));
+  assert.equal(await done.check(), true);
+  assert.equal(done.doc.getElementById(STATUS_ID), null, "a healthy relay leaves no line behind either");
 });
 
 test("the stored relay list is the fallback when index.html cannot be fetched", () => {

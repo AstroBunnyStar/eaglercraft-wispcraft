@@ -299,7 +299,10 @@ test("a notice goes under a panel that is already on screen, once", () => {
 
 test("the boot check puts the hotspot advice on the panel, not only in the log", () => {
   assert.match(page, /window\.__wispCompat\.notice\(msg\)/, "the page reaches the panel");
-  assert.match(page, /notice\("No relay could carry the sign-in from this network[^"]*phone hotspot is the way round it\."\)/);
+  assert.match(page,
+    /var NO_RELAY_SHOWN = "No relay could carry the sign-in from this network[^"]*phone hotspot is the way round it\."/,
+    "the advice the panel gets is a constant, so it is written once");
+  assert.match(page, /notice\(NO_RELAY_SHOWN\)/, "and that constant is what reaches the panel");
 });
 
 test("the shell does not start when the gate held the browser, and the launcher does not either", () => {
