@@ -880,6 +880,15 @@ window.WispRelays = (function () {
      allows for (probeAll's deadline is per wave of PROBE_LIMIT relays). */
   var SIGNIN_RETRY_MS = 3000, TRAFFIC_RETRY_MS = 3000;
 
+  /* One relay's whole chain, which is the unit any budget that must reach the end of the list has to
+     be counted in: the traffic test at this link's budget, its retry, the handshake test (which gets
+     the larger of the two budgets), and its retry. The probes of a wave run together, so a wave costs
+     about one chain and the list costs one chain per wave. */
+  function probeChain(t) {
+    var traffic = timeBudget(t);
+    return traffic + TRAFFIC_RETRY_MS + Math.max(traffic, 5000) + SIGNIN_RETRY_MS + 500;
+  }
+
   function probe(url, timeout) {
     var target = normalize(url);
     return new Promise(function (resolve) {
@@ -1002,9 +1011,8 @@ window.WispRelays = (function () {
          completion to win. A launch that has its relay still resolves on the first answer, and the
          9 s stop above still hands the tab over, so this only decides what is said about a list that
          was asked in full. */
-      var chain = timeBudget(t) + TRAFFIC_RETRY_MS + SIGNIN_RETRY_MS + 500;
       var waves = Math.ceil(LIST.length / probeCap());
-      backstop = setTimeout(finish, chain * waves + 1000);
+      backstop = setTimeout(finish, probeChain(t) * waves + 1000);
       pool = sweep(t, function (i, r) {
         out[i] = r;
         if (!timer && r.ok && (!needsSignin || r.signin)) timer = setTimeout(finish, g);
@@ -1026,10 +1034,11 @@ window.WispRelays = (function () {
       }
       /* A probe's chain can need longer than one probe timeout - a failed traffic test is retried
          and a failed handshake is retried after that - and resolving early drops relays from the
-         list. The pool draws the list PROBE_LIMIT at a time, so the deadline covers one such wave
-         per PROBE_LIMIT relays; a single wave's budget would cut the tail off a full sweep. */
-      var wave = Math.max(timeBudget(t) + 500, 11000);
-      backstop = setTimeout(finish, wave * Math.ceil(LIST.length / probeCap()));
+         list. The pool draws the list probeCap() at a time, so the deadline is one whole chain per
+         wave. It used to be one probe timeout per wave (`Math.max(timeBudget(t) + 500, 11000)`),
+         which on a 400 ms link is 12.5 s against a chain of about 30 s: the tail of the list was
+         dropped and `tools/probe-relay.mjs` reported fewer relays than the list holds. */
+      backstop = setTimeout(finish, probeChain(t) * Math.ceil(LIST.length / probeCap()) + 1000);
       sweep(t, function (i, r) { out[i] = r; }, finish);
     });
   }

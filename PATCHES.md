@@ -1745,6 +1745,23 @@ gets no verdict at all and the page runs its own search instead of giving up on 
 `test/relays-signin.test.mjs` runs the whole list on a compressed clock and fails if any relay is left
 unasked.
 
+`probeAll()` - the sweep `tools/probe-relay.mjs` prints - had the same weakness in a smaller form: its
+budget was `Math.max(timeBudget(t) + 500, 11000)` per wave, which ignores the traffic retry and the
+handshake retry. On a 400 ms link that is 12.5 s per wave against a chain of about 30 s.
+
+Measured the same way, with the clock divided by 40 (every deadline shares the divisor, so the answer
+keeps its shape):
+
+| | answer | relays reported |
+| --- | --- | --- |
+| one probe timeout per wave | after 87.8 s | 24 of 53 |
+| one whole chain per wave | after 193.7 s | 53 of 53 |
+
+Both functions now take the budget from one helper, `probeChain(t)` - the traffic test at this link's
+budget, its retry, the handshake test at the larger budget, its retry, and 500 ms of slack - times one
+wave per `probeCap()` relays. A list where every relay hangs therefore costs the whole list's worth of
+chains, about three minutes on a 400 ms link, and reports every relay instead of stopping in the tail.
+
 Not measured: the reload after a stuck transport end to end - `node --test` covers the report (one
 per stuck transport, none for a page that never reached anything) and the page's handler is only
 asserted in the page text. The reload path itself (`safeReload`) is the one the account renewal and
