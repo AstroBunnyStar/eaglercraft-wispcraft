@@ -1722,6 +1722,14 @@ window.WispRelays = (function () {
      which costs less than making everyone wait on every launch. The verdict is keyed to the relay
      in use, so picking a different one in game always earns it a fresh test. */
   var VERDICT = "wispcraft_relay_check", VERDICT_TTL = 10 * 60 * 1000;
+  /* Nothing on the list could carry the session. The game still starts - singleplayer works - and the
+     page after this one reads this verdict, so the same network is not swept twice in a row. It
+     expires in two minutes, because a network is not a permanent property of the machine. */
+  var NO_RELAY = "wispcraft_no_relay";
+  function rememberBlocked() {
+    try { localStorage.setItem(NO_RELAY, JSON.stringify({ at: Date.now() })); } catch (e) {}
+  }
+  function forgetBlocked() { try { localStorage.removeItem(NO_RELAY); } catch (e) {} }
   function recentlyPassed(url, needsSignin) {
     try {
       var v = JSON.parse(localStorage.getItem(VERDICT) || "null");
@@ -1770,13 +1778,16 @@ window.WispRelays = (function () {
   if (recentlyPassed(saved, needsSignin)) return go();
   try {
     R.probe(saved, 4000).then(function (res) {
-      if (res.ok && (res.signin || !needsSignin)) { remember(res); return go(); }
+      if (res.ok && (res.signin || !needsSignin)) { forgetBlocked(); remember(res); return go(); }
       forget();
       /* the saved relay cannot carry the session - take the first relay that can instead of the
          fastest of the whole list, so a dead relay costs a moment rather than the whole sweep */
       say("Your relay cannot carry the session — looking for one that can…");
       return R.probeBest(3000, 500, needsSignin).then(function (best) {
-        if (best) { R.set(best.url); remember(best); }
+        if (best) { R.set(best.url); remember(best); forgetBlocked(); return go(); }
+        /* signed out and nothing can sign in: the page after this one says what that means, and
+           reads this verdict so it does not sweep the whole list a second time */
+        if (needsSignin) rememberBlocked();
         go();
       });
     }).catch(go);

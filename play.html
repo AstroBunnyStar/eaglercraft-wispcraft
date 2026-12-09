@@ -1563,9 +1563,18 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
   }
   /* Relays that answered before are tried first: with a sequential sweep the order decides what a
      broken relay costs, and the usual winner in front makes it one failed probe plus one good one. */
-  var GOOD_KEY = "wispcraft_relay_good";
+  var GOOD_KEY = "wispcraft_relay_good", GOOD_TTL = 7 * 24 * 60 * 60 * 1000;
+  /* A relay that answered a week ago says nothing about today, and an entry that never expires puts a
+     dead relay in front of every search forever. */
   function goodRelays() {
-    try { return JSON.parse(localStorage.getItem(GOOD_KEY) || "{}") || {}; } catch (e) { return {}; }
+    try {
+      var all = JSON.parse(localStorage.getItem(GOOD_KEY) || "{}") || {}, keep = {}, total = 0, live = 0;
+      for (var k in all) {
+        total++;
+        if (typeof all[k] === "number" && Date.now() - all[k] < GOOD_TTL) { keep[k] = all[k]; live++; }
+      }
+      return live === total ? all : keep;
+    } catch (e) { return {}; }
   }
   function rememberGood(url) {
     try {
@@ -2237,24 +2246,88 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
   function notice(msg) {
     try { if (window.__wispCompat && window.__wispCompat.notice) window.__wispCompat.notice(msg); } catch (e) {}
   }
-  /* a relay that signs in is remembered for ten minutes; one that does not is swapped for the first
-     relay on the launcher's list that can, preferring relays that answered before */
   /* A strict network can allow one relay out of the whole list, so the search cannot stop after the
      first few names: it walks the list, waves of six so the sockets are not a burst at a third party,
-     and stops the moment one relay completes the sign-in handshake. The budget keeps a network that
-     blocks every relay from holding the panel for minutes - when it runs out, the panel opens and the
-     log says the network looks like it blocks relays. */
-  var SWEEP_WAVE = 6, SWEEP_BUDGET = 25000;
+     and stops the moment one relay completes the sign-in handshake. */
+  var SWEEP_WAVE = 6, SWEEP_TIMEOUT = 4000, SWEEP_FLOOR = 25000;
+  /* The launcher in front of this page sweeps the same list with the same question, so a miss from the
+     last two minutes is trusted: on a school network the page would otherwise spend another fifty
+     sockets, and half a minute, on the answer the launcher already had. */
+  var NO_RELAY = "wispcraft_no_relay", NO_RELAY_TTL = 2 * 60 * 1000;
+  var NO_RELAY_SAID = "no relay could carry the sign-in from this network - a school or public network that blocks them all cannot run the client; a phone hotspot is the way round it";
+  var NO_RELAY_SHOWN = "No relay could carry the sign-in from this network. A school or public network that blocks them all cannot run the client. A phone hotspot is the way round it.";
+
+  function blockedRecently() {
+    try {
+      var hit = JSON.parse(localStorage.getItem(NO_RELAY) || "null");
+      return !!(hit && typeof hit.at === "number" && Date.now() - hit.at < NO_RELAY_TTL);
+    } catch (e) { return false; }
+  }
+  function rememberBlocked() {
+    try { localStorage.setItem(NO_RELAY, JSON.stringify({ at: Date.now() })); } catch (e) {}
+  }
+  function forgetBlocked() {
+    try { localStorage.removeItem(NO_RELAY); } catch (e) {}
+  }
+  /* The launcher's rule, kept here for the page that follows it: a player who already has an account
+     needs the relay to carry traffic, not to complete the handshake, so a network that blocks the
+     sign-in server alone keeps a relay that works. Only the presence of an entry is looked at - the
+     token is never decoded and nothing from it is logged. */
+  function hasAccount() {
+    try {
+      var list = JSON.parse(localStorage.getItem("wispcraft_accounts") || "[]") || [];
+      for (var i = 0; i < list.length; i++) if (list[i] && list[i].token) return true;
+      return false;
+    } catch (e) { return false; }
+  }
+  /* Relays that completed the handshake on this machine before go first, newest first: on the second
+     day at school the relay that worked yesterday is in the first wave, not the ninth. A month-old
+     entry is evidence of nothing. */
+  var RECALL_TTL = 30 * 24 * 60 * 60 * 1000;
+  function signinRecall() {
+    try { return JSON.parse(localStorage.getItem(SIGNIN_READY) || "{}") || {}; } catch (e) { return {}; }
+  }
+  /* The search can take half a minute on a network that blocks the relays, and an unexplained black
+     screen reads as a broken page. One line, no dialog, gone when the answer is in. */
+  var STATUS_ID = "wisp_relay_status";
+  function statusBox() {
+    try {
+      var held = document.getElementById(STATUS_ID);
+      if (held) return held;
+      var box = document.createElement("div");
+      box.id = STATUS_ID;
+      box.style.cssText = "position:fixed;left:16px;bottom:16px;z-index:2147483646;max-width:80%;"
+        + "background:#080c08;color:#cfe3c6;border:1px solid #33501f;border-radius:4px;padding:8px 12px;"
+        + "font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;pointer-events:none";
+      (document.body || document.documentElement).appendChild(box);
+      return box;
+    } catch (e) { return null; }
+  }
+  function statusText(text) {
+    var box = statusBox();
+    if (box) box.textContent = text;
+  }
+  function statusDone() {
+    try {
+      var box = document.getElementById(STATUS_ID);
+      if (box && box.parentNode) box.parentNode.removeChild(box);
+    } catch (e) {}
+  }
   function sweepSignin(candidates) {
-    var found = null, index = 0, deadline = Date.now() + SWEEP_BUDGET;
+    var found = null, index = 0, total = candidates.length;
+    /* Nine waves of six at four seconds is 36 s, so a flat 25 s budget ended the search in the tail
+       and never asked the last relays. The budget is the larger of the floor and one timeout per
+       wave, which covers the whole list and still stops a network that hangs on every socket. */
+    var deadline = Date.now() + Math.max(SWEEP_FLOOR, Math.ceil(total / SWEEP_WAVE) * (SWEEP_TIMEOUT + 600));
     function wave() {
-      if (found || index >= candidates.length || Date.now() > deadline) return Promise.resolve(found);
-      var batch = candidates.slice(index, index + SWEEP_WAVE);
-      index += SWEEP_WAVE;
+      if (found || index >= total || Date.now() > deadline) return Promise.resolve(found);
+      var from = index, batch = candidates.slice(index, index + SWEEP_WAVE);
+      index += batch.length;
+      statusText("Your relay cannot carry the sign-in here. Looking for one that can: " + from + " of " + total);
       var settled = 0;
       return new Promise(function (done) {
         batch.forEach(function (url) {
-          signinAnswers(url, 4000).then(function (ok) {
+          signinAnswers(url, SWEEP_TIMEOUT).then(function (ok) {
             if (ok && !found) found = url;
           }).then(function () {
             if (++settled === batch.length) done();
@@ -2266,32 +2339,55 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
   }
   function networkCheck() {
     var mine = relayInUse();
-    if (signinCached(mine)) return Promise.resolve(true);
+    if (signinCached(mine)) { forgetBlocked(); return Promise.resolve(true); }
+    /* offline: there is nothing to test and nothing to say about relays until the link is back */
+    try {
+      if (typeof navigator !== "undefined" && navigator && navigator.onLine === false) {
+        say("this device is offline - the relay cannot be tested until the network is back");
+        return Promise.resolve(false);
+      }
+    } catch (e) {}
+    /* signed in: the join needs a relay that carries traffic, and the join checks that itself */
+    if (hasAccount()) { forgetBlocked(); return Promise.resolve(true); }
+    /* the launcher swept the same list a moment ago and found nothing that can sign in */
+    if (blockedRecently()) {
+      say(NO_RELAY_SAID);
+      notice(NO_RELAY_SHOWN);
+      return Promise.resolve(false);
+    }
     /* a relay that failed once can still be the right one - the launcher retries the handshake for the
        same reason - so the sweep only starts after the relay in use has failed twice */
+    statusText("Checking your relay (" + relayHost(mine) + ")...");
     var twice = function () {
-      return signinAnswers(mine, 4000).then(function (ok) {
+      return signinAnswers(mine, SWEEP_TIMEOUT).then(function (ok) {
         if (ok) return true;
         return new Promise(function (wait) { setTimeout(wait, 800); }).then(function () {
-          return signinAnswers(mine, 4000);
+          return signinAnswers(mine, SWEEP_TIMEOUT);
         });
       });
     };
     return twice().then(function (ok) {
-      if (ok) { rememberSignin(mine); return true; }
+      if (ok) { statusDone(); forgetBlocked(); rememberSignin(mine); return true; }
       say("your relay (" + relayHost(mine) + ") cannot carry the sign-in from this network - looking for one that can");
       return relayList().then(function (all) {
-        var good = goodRelays(), rest = [];
+        var good = goodRelays(), recall = signinRecall(), rest = [], now = Date.now();
         for (var i = 0; i < all.length; i++) {
           if (all[i] !== mine && rest.indexOf(all[i]) < 0) rest.push(all[i]);
         }
-        /* relays that answered before go first; the rest keep the launcher's order, so a network that
-           allows only one relay still reaches it */
-        rest.sort(function (a, b) { return (good[b] ? 1 : 0) - (good[a] ? 1 : 0); });
+        /* relays that passed a handshake here before go first, then the ones that answered, then the
+           launcher's order - so a network that allows one relay reaches it sooner */
+        rest.sort(function (a, b) {
+          var ra = typeof recall[a] === "number" && now - recall[a] < RECALL_TTL ? recall[a] : 0;
+          var rb = typeof recall[b] === "number" && now - recall[b] < RECALL_TTL ? recall[b] : 0;
+          if (ra !== rb) return rb - ra;
+          return (good[b] ? 1 : 0) - (good[a] ? 1 : 0);
+        });
         return sweepSignin(rest).then(function (found) {
+          statusDone();
           if (!found) {
-            say("no relay could carry the sign-in from this network - a school or public network that blocks them all cannot run the client; a phone hotspot is the way round it");
-            notice("No relay could carry the sign-in from this network. A school or public network that blocks them all cannot run the client. A phone hotspot is the way round it.");
+            say(NO_RELAY_SAID);
+            notice(NO_RELAY_SHOWN);
+            rememberBlocked();
             return false;
           }
           return useRelay(found).then(function (applied) {
@@ -2300,14 +2396,26 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
               say("relay " + relayHost(found) + " could sign in but the client refused it (" + applied.why + ")");
               return false;
             }
+            forgetBlocked();
             rememberSignin(found);
             say("relay " + relayHost(mine) + " could not carry the sign-in here, so the client now uses " + relayHost(found));
             return true;
           });
         });
       });
-    }).catch(function () { return false; });
+    }).catch(function () { statusDone(); return false; });
   }
+  /* A laptop that wakes on another network, or a phone that leaves a tunnel: the answer above is no
+     longer the answer, so the miss is cleared and the question asked once more - never in a loop, and
+     never with a reload. */
+  var rechecking = false;
+  function networkAgain() {
+    if (rechecking) return;
+    rechecking = true;
+    forgetBlocked();
+    networkCheck().then(function () { rechecking = false; }, function () { rechecking = false; });
+  }
+  try { if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("online", networkAgain); } catch (e) {}
   /* the panel is opened only after the network question is answered: a relay that answers costs one
      socket, a blocked one costs the sweep instead of a sign-in that could never have worked */
   function begin() { networkCheck().then(start, start); }
@@ -5236,6 +5344,14 @@ window.WispRelays = (function () {
      which costs less than making everyone wait on every launch. The verdict is keyed to the relay
      in use, so picking a different one in game always earns it a fresh test. */
   var VERDICT = "wispcraft_relay_check", VERDICT_TTL = 10 * 60 * 1000;
+  /* Nothing on the list could carry the session. The game still starts - singleplayer works - and the
+     page after this one reads this verdict, so the same network is not swept twice in a row. It
+     expires in two minutes, because a network is not a permanent property of the machine. */
+  var NO_RELAY = "wispcraft_no_relay";
+  function rememberBlocked() {
+    try { localStorage.setItem(NO_RELAY, JSON.stringify({ at: Date.now() })); } catch (e) {}
+  }
+  function forgetBlocked() { try { localStorage.removeItem(NO_RELAY); } catch (e) {} }
   function recentlyPassed(url, needsSignin) {
     try {
       var v = JSON.parse(localStorage.getItem(VERDICT) || "null");
@@ -5284,13 +5400,16 @@ window.WispRelays = (function () {
   if (recentlyPassed(saved, needsSignin)) return go();
   try {
     R.probe(saved, 4000).then(function (res) {
-      if (res.ok && (res.signin || !needsSignin)) { remember(res); return go(); }
+      if (res.ok && (res.signin || !needsSignin)) { forgetBlocked(); remember(res); return go(); }
       forget();
       /* the saved relay cannot carry the session - take the first relay that can instead of the
          fastest of the whole list, so a dead relay costs a moment rather than the whole sweep */
       say("Your relay cannot carry the session — looking for one that can…");
       return R.probeBest(3000, 500, needsSignin).then(function (best) {
-        if (best) { R.set(best.url); remember(best); }
+        if (best) { R.set(best.url); remember(best); forgetBlocked(); return go(); }
+        /* signed out and nothing can sign in: the page after this one says what that means, and
+           reads this verdict so it does not sweep the whole list a second time */
+        if (needsSignin) rememberBlocked();
         go();
       });
     }).catch(go);

@@ -28,6 +28,7 @@ assert.ok(
 const RELAY = "wss://relay.example/wisp/";
 const OTHER = "wss://other.example/wisp/";
 const VERDICT = "wispcraft_relay_check";
+const NO_RELAY = "wispcraft_no_relay";
 
 /** Timers are unref'd so a 9 s hard stop cannot keep the test process alive. */
 function timer(fn, ms) {
@@ -160,6 +161,38 @@ test("no relay answering still launches, without saving anything", async () => {
   assert.deepEqual(none.best, [{ timeout: 3000, grace: 500, needsSignin: true }], "one bounded search");
   assert.deepEqual(none.saved, [], "nothing to save");
   assert.deepEqual(none.navigations, ["play.html"], "the game still starts");
+});
+
+test("a network where nothing can sign in leaves a verdict for the page after it", async () => {
+  /* the page after this one sweeps the same list with the same question; it reads this so a school
+     network is not asked fifty sockets twice in a row */
+  const none = run({ probeResult: { url: RELAY, ok: false, signin: false, ms: 400 } });
+  await settle();
+  const marked = JSON.parse(none.data[NO_RELAY] || "null");
+  assert.equal(typeof marked?.at, "number", `the miss is recorded: ${JSON.stringify(none.data)}`);
+  assert.deepEqual(none.navigations, ["play.html"], "the game still starts");
+});
+
+test("a relay that can sign in clears the recorded miss", async () => {
+  const found = run({
+    store: { [NO_RELAY]: JSON.stringify({ at: Date.now() - 30 * 1000 }) },
+    probeResult: { url: RELAY, ok: false, signin: false, ms: 400 },
+    bestResult: { url: OTHER, ok: true, signin: true, ms: 300 },
+  });
+  await settle();
+  assert.equal(found.data[NO_RELAY], undefined, "this network is not held to an old miss");
+  assert.deepEqual(found.saved, [OTHER]);
+});
+
+test("a signed-in player's failed test is not left as a miss for the page", async () => {
+  /* a signed-in player only needs traffic, so this test cannot prove the network is blocked */
+  const signedIn = run({
+    store: { wispcraft_accounts: JSON.stringify([{ username: "someone", token: "t" }]) },
+    probeResult: { url: RELAY, ok: false, signin: false, ms: 400 },
+  });
+  await settle();
+  assert.equal(signedIn.data[NO_RELAY], undefined);
+  assert.deepEqual(signedIn.navigations, ["play.html"]);
 });
 
 test("a pinned server still launches when its row cannot be written", async () => {
