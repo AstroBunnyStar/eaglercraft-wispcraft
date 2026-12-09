@@ -2249,7 +2249,19 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
   /* A strict network can allow one relay out of the whole list, so the search cannot stop after the
      first few names: it walks the list, waves of six so the sockets are not a burst at a third party,
      and stops the moment one relay completes the sign-in handshake. */
-  var SWEEP_WAVE = 6, SWEEP_TIMEOUT = 4000, SWEEP_FLOOR = 25000;
+  var SWEEP_WAVE = 6, SWEEP_TIMEOUT = 4000, SWEEP_FLOOR = 25000, SWEEP_CAP = 15000;
+  /* The launcher's budget rule, kept here too: on a 300-600 ms link the CONNECT and the TLS hello both
+     wait on the link, and a fixed 4 s then reports a good relay as dead. Below 100 ms nothing changes;
+     the scale stops at three and the result at SWEEP_CAP, so one dead relay still cannot hold the
+     search for long. */
+  function sweepTimeout() {
+    try {
+      var conn = typeof navigator !== "undefined" && navigator && navigator.connection;
+      var rtt = conn && conn.rtt;
+      if (!rtt || rtt <= 100) return SWEEP_TIMEOUT;
+      return Math.min(Math.round(SWEEP_TIMEOUT * Math.min(3, rtt / 100)), SWEEP_CAP);
+    } catch (e) { return SWEEP_TIMEOUT; }
+  }
   /* The launcher in front of this page sweeps the same list with the same question, so a miss from the
      last two minutes is trusted: on a school network the page would otherwise spend another fifty
      sockets, and half a minute, on the answer the launcher already had. */
@@ -2317,8 +2329,11 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
     var found = null, index = 0, total = candidates.length;
     /* Nine waves of six at four seconds is 36 s, so a flat 25 s budget ended the search in the tail
        and never asked the last relays. The budget is the larger of the floor and one timeout per
-       wave, which covers the whole list and still stops a network that hangs on every socket. */
-    var deadline = Date.now() + Math.max(SWEEP_FLOOR, Math.ceil(total / SWEEP_WAVE) * (SWEEP_TIMEOUT + 600));
+       wave, where the timeout is this link's: a slow link gives each relay longer, so the budget grows
+       by the same factor and the tail is still asked. A budget pinned to the fixed 4 s would end the
+       search after three waves of a 400 ms link. */
+    var timeout = sweepTimeout();
+    var deadline = Date.now() + Math.max(SWEEP_FLOOR, Math.ceil(total / SWEEP_WAVE) * (timeout + 600));
     function wave() {
       if (found || index >= total || Date.now() > deadline) return Promise.resolve(found);
       var from = index, batch = candidates.slice(index, index + SWEEP_WAVE);
@@ -2327,7 +2342,7 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
       var settled = 0;
       return new Promise(function (done) {
         batch.forEach(function (url) {
-          signinAnswers(url, SWEEP_TIMEOUT).then(function (ok) {
+          signinAnswers(url, timeout).then(function (ok) {
             if (ok && !found) found = url;
           }).then(function () {
             if (++settled === batch.length) done();
@@ -2359,10 +2374,11 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
        same reason - so the sweep only starts after the relay in use has failed twice */
     statusText("Checking your relay (" + relayHost(mine) + ")...");
     var twice = function () {
-      return signinAnswers(mine, SWEEP_TIMEOUT).then(function (ok) {
+      var timeout = sweepTimeout();
+      return signinAnswers(mine, timeout).then(function (ok) {
         if (ok) return true;
         return new Promise(function (wait) { setTimeout(wait, 800); }).then(function () {
-          return signinAnswers(mine, SWEEP_TIMEOUT);
+          return signinAnswers(mine, timeout);
         });
       });
     };
