@@ -4612,9 +4612,19 @@ window.WispRelays = (function () {
         if (pool) pool.stop();
         resolve(usable());
       }
-      /* the same backstop probeAll uses: one relay that never settles must not stall the launch, and
-         it does not grow with the pool, because the launch gives up on the same budget as before */
-      backstop = setTimeout(finish, Math.max(timeBudget(t) + 500, 11000));
+      /* The backstop is a whole-list budget, not one wave. A filter that drops the sockets instead
+         of refusing them costs every relay its timeouts, and the flat 11 s this used to be ended the
+         run after 16 of 53 relays (measured 2026-12-09). The launch then said no relay could carry
+         the session and recorded that miss, which the page after this one now trusts - so an early
+         stop here would tell the page to give up on relays neither had asked. One relay's chain is a
+         probe timeout, its traffic retry and its handshake retry, and the pool draws probeCap()
+         relays at a time, so the budget is that chain per wave, plus a moment for the pool's own
+         completion to win. A launch that has its relay still resolves on the first answer, and the
+         9 s stop above still hands the tab over, so this only decides what is said about a list that
+         was asked in full. */
+      var chain = timeBudget(t) + TRAFFIC_RETRY_MS + SIGNIN_RETRY_MS + 500;
+      var waves = Math.ceil(LIST.length / probeCap());
+      backstop = setTimeout(finish, chain * waves + 1000);
       pool = sweep(t, function (i, r) {
         out[i] = r;
         if (!timer && r.ok && (!needsSignin || r.signin)) timer = setTimeout(finish, g);

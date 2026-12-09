@@ -1722,6 +1722,29 @@ they save a player on a strict network:
    asks once more - no reload, and never in a loop. Measured: offline costs 0 sockets, and the `online`
    event then switched to the relay the network allows.
 
+### The launcher's own backstop was 11 s, not a whole list (2026-12-09)
+
+The page trusts the launcher's miss now, so the launcher may only call a miss when it asked the whole
+list. It did not: `probeBest()`'s backstop was `Math.max(timeBudget(3000) + 500, 11000)` - a flat
+11 s, whatever the list holds. A filter that drops the sockets instead of refusing them costs every
+relay its timeouts, and the pool of eight then reaches about 16 names in 11 s.
+
+Measured on a scripted network that accepts every socket and says nothing (a `.tmp` harness running
+the page's own relay module out of `index.html`):
+
+| | answer | relays asked |
+| --- | --- | --- |
+| flat 11 s backstop | `null` after 11,009 ms | 16 of 53 |
+| one chain per wave, plus a moment | `null` after 56,122 ms | 53 of 53 |
+
+The budget is now
+`(timeBudget(t) + TRAFFIC_RETRY_MS + SIGNIN_RETRY_MS + 500) * ceil(53 / probeCap()) + 1000` - one
+relay's whole chain, per wave of the pool. A launch that has its relay still resolves on the first
+answer (500 ms grace), and the launcher's 9 s hand-off still ends the wait, so a network that hangs
+gets no verdict at all and the page runs its own search instead of giving up on the launcher's word.
+`test/relays-signin.test.mjs` runs the whole list on a compressed clock and fails if any relay is left
+unasked.
+
 Not measured: the reload after a stuck transport end to end - `node --test` covers the report (one
 per stuck transport, none for a page that never reached anything) and the page's handler is only
 asserted in the page text. The reload path itself (`safeReload`) is the one the account renewal and

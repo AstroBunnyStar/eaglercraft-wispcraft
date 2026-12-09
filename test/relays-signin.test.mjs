@@ -79,6 +79,9 @@ let startedUrls = new Set();
 /* Relays in this set greet the socket and then die without ever answering a probe, so a sweep that
    waits on them runs into its timeouts while a sweep that stops on an answer does not start them. */
 let stallUrls = new Set();
+/* Relays in this set open the socket and never answer at all - a filter that drops packets rather
+   than refusing them, which is the case where every probe costs its full timeouts. */
+let hangUrls = new Set();
 
 function resetSockets() {
   liveSockets = new Set();
@@ -86,6 +89,7 @@ function resetSockets() {
   openedSockets = 0;
   startedUrls = new Set();
   stallUrls = new Set();
+  hangUrls = new Set();
 }
 
 class FakeSocket {
@@ -122,7 +126,7 @@ class FakeSocket {
           ? scenario.mc[mcAttempts++] || []
           : (scenario.traffic[trafficAttempts++] ? [HTTP_REPLY] : []);
     }
-    if (this.sent.length === 2 && !this.stalled) this.deliver(this.replies);
+    if (this.sent.length === 2 && !this.stalled && !hangUrls.has(this.url)) this.deliver(this.replies);
   }
   close() { liveSockets.delete(this); this.readyState = 3; }
   deliver(chunks) {
@@ -140,6 +144,9 @@ function load(options = {}) {
   /* the launcher's device profile cuts the sweep on a phone or a 4 GB machine; a sandbox without one
      is the desktop case */
   if (options.device) sandbox.window.WispDevice = options.device;
+  /* a compressed clock for the one case that must run the whole list: every deadline keeps its
+     order against the others because they all share the divisor */
+  if (options.scale) sandbox.setTimeout = (fn, ms) => setTimeout(fn, Math.max(1, Math.round(ms / options.scale)));
   vm.createContext(sandbox);
   vm.runInContext(SOURCE, sandbox, { filename: "index.html" });
   const relays = sandbox.window.WispRelays;
@@ -454,6 +461,29 @@ test("probeBest probes a bounded number of relays at once and stops on the answe
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(startedUrls.size, atAnswer, "the pool started no further relay after the answer");
   assert.ok(atAnswer < relays.LIST.length, `${atAnswer} of ${relays.LIST.length} relays were started`);
+});
+
+test("the launch backstop covers the whole list, so a hang is not read as \"nothing works\"", async () => {
+  /* every relay accepts the socket and says nothing: this is the network where the flat 11 s
+     backstop ended the launch after 16 of 53 relays. The page after the launcher now trusts a miss,
+     so the launch may only call it a miss when the list was asked in full. */
+  resetSockets();
+  scenario = { signin: [], traffic: [], mc: [] };
+  signinAttempts = 0;
+  trafficAttempts = 0;
+  mcAttempts = 0;
+  const relays = load({ scale: 20 });
+  hangUrls = new Set(relays.LIST);
+  let best;
+  try {
+    best = await relays.probeBest(3000, 500, true);
+  } finally {
+    hangUrls = new Set();
+  }
+
+  assert.equal(best, null, "no relay answered");
+  assert.equal(startedUrls.size, relays.LIST.length,
+    `${startedUrls.size} of ${relays.LIST.length} relays were asked before the answer`);
 });
 
 test("probeAll still reports one verdict per relay, a wave at a time", async () => {
