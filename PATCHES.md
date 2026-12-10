@@ -1835,3 +1835,24 @@ and the report printed a 0 ms "game check" because `probeChain()` is not exporte
 
 Not measured: a real school network. Every reading above comes from a scripted or ordinary link; the
 page exists so the next report comes from the blocked one.
+
+## The picked server, tested before the hand-off (`index.html`, 2026-12-10)
+
+The launch test asks `example.com:80` and Microsoft, so a relay could pass it and still fail the join
+with `Wisp destination host could not be reached (code 1006)`: the join asks the player's own server,
+through the relay, as a TCP stream, and the launch test never opened one.
+
+When a server is picked (`?servers=1`) or pinned, `go()` now resolves its SRV record first, then asks
+the relay in use both questions at once - `probe()` (traffic, and the sign-in handshake while signed
+out) and `probeServer()` for that host and port. A relay that answers both keeps its place, and the
+verdict is remembered for that server: `wispcraft_relay_check` gained a `server` field, so a pass
+earned for one server is not trusted for another. A relay that fails is replaced by the first of the
+next four `LIST` entries that answers both, inside an 8 s budget, and the hint says which relay moved
+where. When none answers, the launch still hands over, says so, and the page's own join hook asks the
+whole list again.
+
+With no server picked nothing changed: `relayCheck()` keeps the old probe, the `probeBest()` search
+and the `NO_RELAY` miss. `test/launch.test.mjs` covers the four new cases - the test itself, the
+switch, the empty search, and a remembered pass for the same server costing no socket.
+
+Not measured: a school network. The timings come from the author's link.

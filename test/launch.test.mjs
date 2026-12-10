@@ -9,7 +9,9 @@
  *   - a verdict for another relay, an expired verdict, or one that could not sign in while the
  *     player is signed out is not trusted;
  *   - a failed test is not remembered, and one working relay is asked for instead of the whole
- *     sweep - that wait is what the player sees as a black screen.
+ *     sweep - that wait is what the player sees as a black screen;
+ *   - a picked server is tested through the relay in use before the hand-off, a relay that cannot
+ *     reach it is swapped for one that can, and a network where none reaches it still launches.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -37,16 +39,25 @@ function timer(fn, ms) {
   return handle;
 }
 
-function run({ store = {}, current = RELAY, probeResult, bestResult = null } = {}) {
+function run({ store = {}, current = RELAY, probeResult, bestResult = null, reach = true } = {}) {
   const data = { ...store };
   const navigations = [];
   const probes = [];
   const best = [];
   const saved = [];
-  const hint = { textContent: "" };
+  const servers = [];
+  const said = [];
+  /* every line the page puts in the hint, in order: the relay note comes first, the row note after */
+  const hint = {};
+  Object.defineProperty(hint, "textContent", {
+    get: () => said[said.length - 1] || "",
+    set: (v) => said.push(String(v)),
+  });
 
   const relays = {
     DEFAULT: RELAY,
+    LIST: [RELAY, OTHER],
+    host: (url) => { try { return new URL(url).host; } catch (e) { return String(url); } },
     current: () => current,
     set: (url) => { saved.push(url); return url; },
     probe: (url, timeout) => {
@@ -56,6 +67,13 @@ function run({ store = {}, current = RELAY, probeResult, bestResult = null } = {
     probeBest: (timeout, grace, needsSignin) => {
       best.push({ timeout, grace, needsSignin });
       return Promise.resolve(bestResult);
+    },
+    /* `reach` is the network's answer for a relay and the picked server: true, false or a function
+       of the relay address */
+    probeServer: (url, host, port, timeout) => {
+      servers.push({ url, host, port, timeout });
+      const ok = typeof reach === "function" ? !!reach(url) : reach !== false;
+      return Promise.resolve({ url, host, port, ok, ms: 40, status: ok ? {} : null });
     },
   };
 
@@ -74,7 +92,7 @@ function run({ store = {}, current = RELAY, probeResult, bestResult = null } = {
   };
   vm.createContext(sandbox);
   vm.runInContext(CONTROLLER, sandbox, { filename: "index.html" });
-  return { navigations, probes, best, saved, data, hint };
+  return { navigations, probes, best, saved, servers, said, data, hint };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
@@ -195,18 +213,79 @@ test("a signed-in player's failed test is not left as a miss for the page", asyn
   assert.deepEqual(signedIn.navigations, ["play.html"]);
 });
 
-test("a pinned server still launches when its row cannot be written", async () => {
-  /* no fetch and no indexedDB in this sandbox, so the SRV lookup throws before the write: that must
+test("a pinned server with no client database still launches, and says the row was not added", async () => {
+  /* no fetch and no indexedDB in this sandbox, so the SRV lookup and the write both fail: that must
      end in the hand-off, not in a launch held by a promise that was never made */
   const pinned = run({ store: { wispcraft_pinned_java: "blocksmc.com" } });
-  await settle();
+  await new Promise((resolve) => setTimeout(resolve, 1750));
   assert.deepEqual(pinned.navigations, ["play.html"], "the game is handed the tab");
+  assert.ok(pinned.said.some((s) => /no server list/.test(s)),
+    `the missing row is said: ${JSON.stringify(pinned.said)}`);
 });
 
 test("a recent pass never starts the search", async () => {
   const cached = run({ store: { [VERDICT]: pass() } });
   await settle();
   assert.equal(cached.best.length, 0, "a passed relay costs neither a probe nor a search");
+});
+
+/* The launch test asks example.com; the join asks the player's server. A relay can pass the first
+   and fail the second, which the player meets as "Wisp destination host could not be reached". */
+
+test("the picked server is tested through the relay in use before the hand-off", async () => {
+  const pinned = run({ store: { wispcraft_pinned_java: "blocksmc.com" } });
+  await settle();
+  assert.deepEqual(pinned.servers.map((s) => `${s.host}:${s.port}`), ["blocksmc.com:25565"],
+    "one status handshake for the picked server");
+  assert.equal(pinned.servers[0].url, RELAY, "through the relay that would carry the join");
+  assert.deepEqual(pinned.saved, [], "a relay that answers keeps its place");
+  assert.equal(JSON.parse(pinned.data[VERDICT]).server, "blocksmc.com",
+    "the pass names the server it was earned for");
+});
+
+test("a relay that cannot reach the server is swapped for one that can", async () => {
+  const pinned = run({ store: { wispcraft_pinned_java: "blocksmc.com" }, reach: (url) => url !== RELAY });
+  await settle();
+  assert.deepEqual(pinned.saved, [OTHER], "the client is moved to the relay that answered");
+  assert.deepEqual(pinned.servers.map((s) => s.url), [RELAY, OTHER], "the relay in use, then the search");
+  assert.equal(JSON.parse(pinned.data[VERDICT]).url, OTHER);
+  assert.equal(JSON.parse(pinned.data[VERDICT]).server, "blocksmc.com");
+  assert.ok(pinned.said.some((s) => /could not carry blocksmc\.com here, so the client now uses other\.example/.test(s)),
+    `the switch is said: ${JSON.stringify(pinned.said)}`);
+});
+
+test("a network where no relay reaches the server still launches", async () => {
+  const pinned = run({ store: { wispcraft_pinned_java: "blocksmc.com" }, reach: false });
+  await settle();
+  assert.deepEqual(pinned.saved, [], "no relay is saved as if it worked");
+  assert.ok(pinned.said.some((s) => /no relay answered for blocksmc\.com just now/.test(s)),
+    `the failed test is said: ${JSON.stringify(pinned.said)}`);
+  await new Promise((resolve) => setTimeout(resolve, 1750));
+  assert.deepEqual(pinned.navigations, ["play.html"], "singleplayer still starts");
+});
+
+test("a pass earned for this server costs no socket", async () => {
+  const cached = run({
+    store: {
+      wispcraft_pinned_java: "blocksmc.com",
+      [VERDICT]: JSON.stringify({ url: RELAY, ok: true, signin: true, at: Date.now(), server: "blocksmc.com" }),
+    },
+  });
+  await settle();
+  assert.equal(cached.probes.length, 0, "no launch test");
+  assert.equal(cached.servers.length, 0, "no server test");
+});
+
+test("a pass earned for another server is not trusted", async () => {
+  const other = run({
+    store: {
+      wispcraft_pinned_java: "blocksmc.com",
+      [VERDICT]: JSON.stringify({ url: RELAY, ok: true, signin: true, at: Date.now(), server: "minemen.club" }),
+    },
+  });
+  await settle();
+  assert.equal(other.servers.length, 1, "the new server is tested");
+  assert.equal(other.servers[0].host, "blocksmc.com");
 });
 
 /* The directory rows are data the picker trusts: each one is written straight into the client's

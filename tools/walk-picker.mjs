@@ -94,7 +94,9 @@ function contract() {
     ["srv cache", html.includes('"wispcraft_srv_cache"')],
     /* the hand-off may carry the compatibility flag, so it is the destination that matters: the
        game page, reached from the launcher, after the row went in */
-    ["pick is written before the hand-off", /installRow\(host\)/.test(html) && /location\.replace\([^;]*\bGAME\b/.test(html)],
+    /* `installRow(host)` or `installRow(host, a resolved target)`: the row still goes in from the
+       launch that then reaches the game page */
+    ["pick is written before the hand-off", /installRow\(host[,)]/.test(html) && /location\.replace\([^;]*\bGAME\b/.test(html)],
     ["the first directory row is BlocksMC", /name: "BlocksMC", host: "blocksmc\.com"/.test(html)],
     /* the directory may hold a server this client cannot join, but it must not offer it as Play */
     ["an unjoinable row has no Play", !html.includes("joinable: false") ||
