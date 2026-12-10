@@ -357,7 +357,9 @@ if (count(out, '<script type="text/plain" id="eagler-single-file-start">') !== 1
 if (count(out, 'id="eagler-launcher"') !== 1) fail("the picker did not land exactly once");
 if (count(out, 'id="picksay"') !== 1) fail("the picker's own markup did not come through");
 if (count(out, "window.__eaglerSingleFileHandoff = function") !== 1) fail("the hand-off gate did not land exactly once");
-if (!out.includes("window.WispRelays") || !out.includes("installRow(host)")) {
+/* `installRow(host)` or `installRow(host, a resolved target)`: the row is written by the launcher
+   before the client in this document is allowed to start */
+if (!out.includes("window.WispRelays") || !out.includes("installRow(host")) {
   fail("the launcher scripts did not land in the page");
 }
 if (!out.includes("window.WispDevice")) fail("the device profile did not land in the page");

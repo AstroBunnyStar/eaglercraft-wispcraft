@@ -1098,7 +1098,7 @@ window.WispRelays = (function () {
     try { if (host) localStorage.setItem(PIN, host); else localStorage.removeItem(PIN); } catch (e) {}
   }
 
-  function go() {
+  function go(ready) {
     if (leaving) return;
     /* a browser the pre-flight judged unable to compile the client stays on this page */
     if (window.__wispCompatBlocked) return;
@@ -1107,15 +1107,26 @@ window.WispRelays = (function () {
     leaving = true;
     if (stop) clearTimeout(stop);
     var host = picked || pinned();
-    if (!host) return handoff();
+    if (!host) {
+      /* nothing to join yet: the launch test alone decides, and it always ends in a hand-off */
+      if (!R) return handoff();
+      relayCheck().then(handoff, handoff);
+      return;
+    }
     /* The row goes in here, before the client boots, because servers.dat is the list it reads: a
-       pick handed over in the URL only arms a dial the client cannot route. A note is held for a
-       moment so it can be read; a launch with nothing to say hands over at once. */
-    installRow(host).then(function (said) {
-      if (!said) return handoff();
-      note(said);
-      setTimeout(handoff, 1600);
-    });
+       pick handed over in the URL only arms a dial the client cannot route. The relay is settled
+       first, against this server, so the first join is not the test. A note is held for a moment so
+       it can be read; a launch with nothing to say hands over at once. */
+    (ready ? Promise.resolve(ready) : targetOf(host)).then(function (target) {
+      if (!R || !target) return target;
+      return relayReaches(host, target).then(function () { return target; });
+    }).then(function (target) {
+      installRow(host, target).then(function (said) {
+        if (!said) return handoff();
+        note(said);
+        setTimeout(handoff, 1600);
+      });
+    }).catch(handoff);
   }
   function handoff() {
     /* a single-file build puts the client in this document: it answers here instead of loading one,
@@ -1124,6 +1135,113 @@ window.WispRelays = (function () {
     location.replace(/[?&]compat=force\b/.test(location.search) ? GAME + "?compat=force" : GAME);
   }
   function say(text) { if (hint && !leaving) hint.textContent = text; }
+
+  /* ---- the picked server, before the hand-off --------------------------------------------------
+     The launch test asks example.com, so a relay can pass it and still fail the join with "Wisp
+     destination host could not be reached (code 1006)": the join asks the player's own server
+     through the relay, as a TCP stream, and the launch test never opens one. So when a server is
+     picked, it is tested here through the relay that would carry it, with the same status handshake
+     the picker shows per row and the page's join hook runs later - the first join is then not the
+     test. A relay that fails is replaced by one that answers; a search that finds nothing says so
+     and hands over anyway, because singleplayer still works and the join hook asks the whole list
+     again. Bounded twice, SERVER_TRIES relays and SERVER_BUDGET_MS in total, so a filtered network
+     costs a pause rather than a launch held by a promise. */
+  var SERVER_TRIES = 4, SERVER_TEST_MS = 4000, SERVER_BUDGET_MS = 8000;
+
+  /* The relay dials the SRV target, so that is the address to test and to write: a bare SRV-only
+     domain times out at the relay. A lookup that fails falls back to what the player typed. */
+  function targetOf(host) {
+    try {
+      return Promise.resolve(resolveSrv(host)).then(function (found) { return found || host; },
+        function () { return host; });
+    } catch (e) { return Promise.resolve(host); }
+  }
+
+  /* Both questions about one relay, answered together: can it carry the session (traffic and, while
+     signed out, the sign-in handshake) and can it reach this server. Null when either answer is no. */
+  function readyBy(url, target, needsSignin, timeout) {
+    var addr = parseTarget(target);
+    if (!addr) return Promise.resolve(null);
+    var spend = Math.max(1000, timeout || SERVER_TEST_MS);
+    return Promise.resolve().then(function () {
+      return Promise.all([
+        Promise.resolve().then(function () { return R.probe(url, spend); })
+          .catch(function () { return { ok: false }; }),
+        Promise.resolve().then(function () { return R.probeServer(url, addr.host, addr.port, spend); })
+          .catch(function () { return { ok: false }; })
+      ]);
+    }).then(function (out) {
+      var res = (out && out[0]) || {}, reach = (out && out[1]) || {};
+      if (!res.ok || !reach.ok) return null;
+      if (needsSignin && !res.signin) return null;
+      return { url: url, ok: true, signin: !!res.signin, ms: res.ms || 0,
+        server: target, serverMs: reach.ms || 0 };
+    });
+  }
+
+  /* Relays in list order - the same order the client falls back on - a few at most, and never past
+     the deadline, so a network that refuses everything cannot hold the hand-off. */
+  function bestForServer(target, needsSignin, skip) {
+    var deadline = Date.now() + SERVER_BUDGET_MS, at = 0, tried = 0;
+    function step() {
+      var left = deadline - Date.now();
+      if (left <= 0 || tried >= SERVER_TRIES) return Promise.resolve(null);
+      var url = null;
+      while (at < R.LIST.length) {
+        var next = R.LIST[at++];
+        if (!skip || R.host(next) !== R.host(skip)) { url = next; break; }
+      }
+      if (!url) return Promise.resolve(null);
+      tried++;
+      return readyBy(url, target, needsSignin, Math.min(SERVER_TEST_MS, left)).then(function (res) {
+        return res || step();
+      });
+    }
+    return Promise.resolve().then(step);
+  }
+
+  /* Settles which relay this launch uses for this server. Never rejects, never takes longer than its
+     budget, and says in one line what it did. */
+  function relayReaches(host, target) {
+    var needsSignin = !hasAccount(), saved = R.current();
+    if (recentlyPassed(saved, needsSignin, target)) return Promise.resolve();
+    return readyBy(saved, target, needsSignin).then(function (pass) {
+      if (pass) { forgetBlocked(); remember(pass); return; }
+      forget();
+      note("Your relay cannot carry " + host + " here \u2014 looking for one that can\u2026");
+      return bestForServer(target, needsSignin, saved).then(function (best) {
+        if (!best) {
+          note("no relay answered for " + host + " just now - the game opens, but the join will fail");
+          return;
+        }
+        R.set(best.url);
+        remember(best);
+        forgetBlocked();
+        note("relay " + R.host(saved) + " could not carry " + host + " here, so the client now uses " +
+          R.host(best.url));
+      });
+    }).catch(function () {});
+  }
+
+  /* No server picked, so only the launch test decides: the same cached verdict, the same search for
+     one relay that can carry the session, and the same miss left for the page after this one. */
+  function relayCheck() {
+    var needsSignin = !hasAccount(), saved = R.current();
+    if (recentlyPassed(saved, needsSignin, "")) return Promise.resolve();
+    return Promise.resolve().then(function () { return R.probe(saved, 4000); }).then(function (res) {
+      if (res && res.ok && (res.signin || !needsSignin)) { forgetBlocked(); remember(res); return; }
+      forget();
+      /* the saved relay cannot carry the session - take the first relay that can instead of the
+         fastest of the whole list, so a dead relay costs a moment rather than the whole sweep */
+      note("Your relay cannot carry the session \u2014 looking for one that can\u2026");
+      return R.probeBest(3000, 500, needsSignin).then(function (best) {
+        if (best) { R.set(best.url); remember(best); forgetBlocked(); return; }
+        /* signed out and nothing can sign in: the page after this one says what that means, and
+           reads this verdict so it does not sweep the whole list a second time */
+        if (needsSignin) rememberBlocked();
+      });
+    });
+  }
 
   /* ---- the picked server as a row ---------------------------------------------------------------
      A pick used to be handed over as play.html?server=<host>, which armed a quick-play entry for one
@@ -1506,12 +1624,14 @@ window.WispRelays = (function () {
 
   /* Resolves with the note to show, or "" - it never rejects and never holds the launch past three
      seconds, so a lookup or database that stalls costs a moment, not the game. */
-  function installRow(host) {
+  function installRow(host, ready) {
     var work = Promise.resolve("");
     try {
       /* the relay in use is the one the client will join through */
       var relay = R.current();
-      work = resolveSrv(host).catch(function () { return undefined; }).then(function (resolved) {
+      var lookup = ready ? Promise.resolve(ready)
+        : resolveSrv(host).catch(function () { return undefined; }).then(function (found) { return found || host; });
+      work = lookup.then(function (resolved) {
         var row = pickedRow(host, resolved);
         if (!row) return "";
         return savedList().then(function (saved) {
@@ -1629,11 +1749,7 @@ window.WispRelays = (function () {
     function liveCheck() {
       if (!R || !R.probeServer || !R.current()) return;
       var relay = R.current(), at = 0;
-      function split(address) {
-        var colon = String(address).lastIndexOf(":");
-        if (colon < 1) return { host: String(address), port: 25565 };
-        return { host: String(address).slice(0, colon), port: parseInt(String(address).slice(colon + 1), 10) || 25565 };
-      }
+      function split(address) { return parseTarget(address) || { host: String(address), port: 25565 }; }
       function report(slot, answer) {
         if (!slot) return;
         var ok = !!(answer && answer.ok), status = (answer && answer.status) || null;
@@ -1749,17 +1865,22 @@ window.WispRelays = (function () {
     try { localStorage.setItem(NO_RELAY, JSON.stringify({ at: Date.now() })); } catch (e) {}
   }
   function forgetBlocked() { try { localStorage.removeItem(NO_RELAY); } catch (e) {} }
-  function recentlyPassed(url, needsSignin) {
+  /* A verdict names the server it was earned for, because the relay was tested against that server:
+     a pass earned for one server says nothing about another. A verdict from before this rule has no
+     server and still counts when no server is picked. */
+  function recentlyPassed(url, needsSignin, target) {
     try {
       var v = JSON.parse(localStorage.getItem(VERDICT) || "null");
       if (!v || v.url !== url || !v.ok) return false;
       if (Date.now() - v.at > VERDICT_TTL) return false;
+      if ((v.server || "") !== (target || "")) return false;
       return !needsSignin || !!v.signin;
     } catch (e) { return false; }
   }
   function remember(res) {
     try {
-      localStorage.setItem(VERDICT, JSON.stringify({ url: res.url, ok: !!res.ok, signin: !!res.signin, at: Date.now() }));
+      localStorage.setItem(VERDICT, JSON.stringify({ url: res.url, ok: !!res.ok, signin: !!res.signin,
+        server: res.server || "", at: Date.now() }));
     } catch (e) {}
   }
   function forget() { try { localStorage.removeItem(VERDICT); } catch (e) {} }
@@ -1785,32 +1906,11 @@ window.WispRelays = (function () {
       (window.WispDevice ? " (" + window.WispDevice.text + ", ?device= to change)" : ""));
   }
   stop = setTimeout(go, 9000);
-  setTimeout(function () {
-    if (hold) return;
-    say(pinned() ? "Opening " + pinned() + " \u2014 index.html?servers=1 to change" : "Checking the Wisp relay\u2026");
-  }, 700);
-
-  if (!R) return go();
-
-  var needsSignin = !hasAccount();
-  var saved = R.current();
-  if (recentlyPassed(saved, needsSignin)) return go();
-  try {
-    R.probe(saved, 4000).then(function (res) {
-      if (res.ok && (res.signin || !needsSignin)) { forgetBlocked(); remember(res); return go(); }
-      forget();
-      /* the saved relay cannot carry the session - take the first relay that can instead of the
-         fastest of the whole list, so a dead relay costs a moment rather than the whole sweep */
-      say("Your relay cannot carry the session — looking for one that can…");
-      return R.probeBest(3000, 500, needsSignin).then(function (best) {
-        if (best) { R.set(best.url); remember(best); forgetBlocked(); return go(); }
-        /* signed out and nothing can sign in: the page after this one says what that means, and
-           reads this verdict so it does not sweep the whole list a second time */
-        if (needsSignin) rememberBlocked();
-        go();
-      });
-    }).catch(go);
-  } catch (e) { go(); }
+  /* Said before go(), which now starts at once: the launch test and the picked server's test are
+     the wait, so the line that explains the wait has to be up first. */
+  say(pinned() && !hold ? "Opening " + pinned() + " \u2014 index.html?servers=1 to change"
+    : "Checking the Wisp relay\u2026");
+  go();
   });
 })();
 </script>
