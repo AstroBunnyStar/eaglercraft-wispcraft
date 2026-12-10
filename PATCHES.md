@@ -1798,3 +1798,38 @@ relay.
 clock by 200 and answers at 30 ms, which is after the old 20 ms timeout and before the new 60 ms one,
 so it fails on the old page and passes on the new one. The structural test pins the budget to
 `sweepTimeout()`.
+
+## The check page a player runs on a school computer (`diagnose.html`, 2026-12-10)
+
+A strict network fails in ways the game cannot describe: the page it hands the tab to shows "no relay"
+whether the filter blocked every WebSocket, cut the stream after the socket opened, or refused the
+Microsoft handshake. `diagnose.html` is one file a player can open from a USB stick, a download, or
+`https://astrobunnystar.github.io/eaglercraft-wispcraft/diagnose.html`, and it reports what this
+browser and this network allow, then copies that report as text.
+
+It checks, in the order a launch meets them:
+
+- **this browser**: the launcher's own compatibility gate (WebAssembly, Wasm GC - the same test module
+  bytes - and a WebGL 2 context with its renderer), plus localStorage, IndexedDB, WebCrypto, a blob
+  Web Worker and audio;
+- **this link**: `navigator.connection` as the launcher reads it, the per-test budget `timeBudget()`
+  gives at that link, and the socket-test budget the page picked;
+- **every relay in `LIST`**: one socket each for the Wisp greeting, which separates "the network
+  blocked this address" from "the relay answered and failed deeper in", and then the launcher's own
+  `probe()` (traffic, its retry, the sign-in handshake, its retry) on the first 12 relays that greeted;
+- **the reading**: a blocked socket, a stream that opens and carries nothing, traffic without a
+  sign-in, and a browser that cannot compile are four different sentences, each with what to do next.
+
+The relay module is `index.html`'s, inline between the same `/* <relay-probe> */` markers: the page has
+no second file to fetch, and `tools/sync-diagnose.mjs --check` fails when a relay change leaves the copy
+behind. `test/diagnose-page.test.mjs` holds the copy to `relaySource()`, holds the page to no local
+reference at all, and drives `verdicts()` with made-up facts for each of the four readings.
+
+Measured in the desktop browser on the author's own link (not a school network), 53 relays:
+50 greeted a socket, 11 carried a game stream, 11 completed the sign-in handshake, 16 s in total.
+Two faults in the first draft showed up in that run and are fixed: the page called IndexedDB blocked
+after a 4 s deadline on a cold profile (a direct open then took 58 ms - it now gets 6 s and one retry),
+and the report printed a 0 ms "game check" because `probeChain()` is not exported from the module.
+
+Not measured: a real school network. Every reading above comes from a scripted or ordinary link; the
+page exists so the next report comes from the blocked one.

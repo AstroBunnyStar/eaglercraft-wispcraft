@@ -33,14 +33,22 @@ jobs:
           node --check tools/probe-relay.mjs
           node --check tools/walk-picker.mjs
           node --check tools/patch-play-srv-hook.mjs
+          node --check tools/sync-diagnose.mjs
 
-      # index.html is the launcher and play.html is what it hands the tab to; the single-file build
-      # only differs by being one file, so the shim and the boot gate are checked in both
+      # index.html is the launcher, play.html is what it hands the tab to, and diagnose.html is the
+      # one-file check a player runs on a school computer; the single-file build only differs by being
+      # one file, so the shim and the boot gate are checked in both
       - name: Launcher and client inline scripts parse
         run: |
           set -euo pipefail
           node tools/check-launcher.mjs
           node tools/check-launcher.mjs play.html
+          node tools/check-launcher.mjs diagnose.html
+
+      # the check page carries the launcher's relay module inline: a relay change that skips it would
+      # leave the page testing relays the client no longer uses
+      - name: The check page carries the launcher's relay probe
+        run: node tools/sync-diagnose.mjs --check
 
       # the assumptions the browser walk (tools/walk-picker.mjs) relies on: picker ids, the four
       # notes, the row shape, and the one database the launcher writes and the client reads

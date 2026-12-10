@@ -26,10 +26,11 @@ what produced the current gap.
 
 ### Files that must stay identical on both branches
 
-`index.html`, `wispcraft.js`, `assets.epk`, `sounds.epk`, `PATCHES.md`, `test/**`,
+`index.html`, `diagnose.html`, `wispcraft.js`, `assets.epk`, `sounds.epk`, `PATCHES.md`, `test/**`,
 `tools/check-launcher.mjs`, `tools/make-legacy-fixtures.mjs`, `tools/patch-play-srv-hook.mjs`,
 `tools/patch-wispcraft.mjs`, `tools/probe-relay.mjs`, `tools/relay-source.mjs`,
-`tools/verify-published.mjs`, `tools/walk-picker.mjs`, `.github/workflows/verify.yml`, `AGENTS.md`.
+`tools/sync-diagnose.mjs`, `tools/verify-published.mjs`, `tools/walk-picker.mjs`,
+`.github/workflows/verify.yml`, `AGENTS.md`.
 
 Because `verify.yml` is shared, it may reference **only** files that exist on both branches.
 
@@ -49,6 +50,8 @@ node tools/check-launcher.mjs              # index.html parses, every local refe
 node tools/walk-picker.mjs --check         # the picker ids, notes, row shape and shared database
 node tools/patch-wispcraft.mjs --check     # bundle default still matches index.html's DEFAULT
 node tools/patch-play-srv-hook.mjs --check # the page still carries the join SRV hook
+node tools/sync-diagnose.mjs --check       # diagnose.html carries index.html's relay module
+node tools/check-launcher.mjs diagnose.html # the check page parses and needs no other file
 node tools/build-single-file.mjs --check   # `single-file` only: play.html is this exact build
 node tools/verify-published.mjs            # `main` only, after a push: Pages serves this tree
 ```
