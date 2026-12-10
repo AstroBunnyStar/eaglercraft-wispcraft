@@ -1115,7 +1115,9 @@
       var saved = localStorage.getItem(RELAY_KEY);
       if (saved) return saved;
     } catch (e) {}
-    return "wss://truffled.lol/wisp/";
+    /* last resort: nothing is stored and the bundle has not published its URL. Kept equal to
+       DEFAULT in index.html, which tools/patch-wispcraft.mjs pins into the bundle. */
+    return "wss://7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net/wisp/";
   }
   function relayHost(url) {
     try { return new URL(url).host; } catch (e) { return String(url); }

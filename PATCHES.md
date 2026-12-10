@@ -76,7 +76,7 @@ minifiers rename it between builds.
 
 ## Relay default
 
-`index.html` ships a fixed `DEFAULT` (`wss://linuxontab-net.fly.dev/wisp/`) instead of probing on
+`index.html` ships a fixed `DEFAULT` (`wss://7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net/wisp/`) instead of probing on
 every launch, because the probe is the wrong tool for choosing the first relay:
 
 - a fixed default starts the game immediately on a first visit, with no whole-list sweep first;
@@ -348,7 +348,9 @@ To refresh: probe from a browser (the page runs both tests on every launch), upd
 Note this is only the last-resort fallback: in normal use the page's pre-flight writes the chosen
 relay into `localStorage`, and the in-game override is **Wisp Settings → Wisp Server**.
 The launcher default and the bundle fallback both come from `DEFAULT` in `index.html`, which is the one
-place to change.
+place to change. `play.html` holds one copy of its own: the last-resort relay in `relayInUse()`, used only
+when nothing is stored and the bundle has not published its URL. It is kept equal to that `DEFAULT` by
+hand, because the page cannot read `index.html` at run time.
 
 ## Server directory (`index.html`, `?servers=1`)
 
