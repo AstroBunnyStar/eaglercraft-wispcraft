@@ -304,14 +304,16 @@ test("a server nothing reached is remembered for a few minutes", async () => {
   assert.equal(typeof noted?.at, "number", "and when it was seen");
 });
 
-test("the next launch for that server costs no test", async () => {
+test("the next launch for that server costs no test, and says why", async () => {
   const miss = run({ store: pinnedStore(), reach: false });
   await settle();
   const again = run({ store: miss.data, reach: false });
   await settle();
   assert.equal(again.probes.length, 0, "no launch test");
   assert.equal(again.servers.length, 0, "no server test, so no pause");
-  await new Promise((resolve) => setTimeout(resolve, 1750));
+  assert.ok(again.said.some((s) => /no relay test for blocksmc\.com this time/.test(s)),
+    `the skip is said: ${JSON.stringify(again.said)}`);
+  await new Promise((resolve) => setTimeout(resolve, 3300));
   assert.deepEqual(again.navigations, ["play.html"], "the game is handed the tab");
 });
 
