@@ -1862,4 +1862,9 @@ one line - "no relay test for <host> this time - it did not answer a minute ago"
 so it can be read. Picking another server is tested as usual, and any relay that reaches the server
 clears the miss.
 
+The relays that failed are remembered too, in `wispcraft_relay_failed` (server -> relay url -> when,
+5 minutes, 12 per server). Once the miss expires, a launch tests the server again but not against
+those relays: the relay in use goes straight to the search if it already failed this server, and the
+search steps over every relay it has seen fail for it. A relay that passes is removed from the map.
+
 Not measured: a school network. The timings come from the author's link.

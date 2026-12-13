@@ -1180,21 +1180,25 @@ window.WispRelays = (function () {
   }
 
   /* Relays in list order - the same order the client falls back on - a few at most, and never past
-     the deadline, so a network that refuses everything cannot hold the hand-off. */
+     the deadline, so a network that refuses everything cannot hold the hand-off. A relay this browser
+     already saw fail for this server is left out: a filtered network fails it the same way every
+     time, and the launch should not spend its budget on the relays that are known dead. */
   function bestForServer(target, needsSignin, skip) {
-    var deadline = Date.now() + SERVER_BUDGET_MS, at = 0, tried = 0;
+    var deadline = Date.now() + SERVER_BUDGET_MS, at = 0, tried = 0, dead = failedMap(target);
     function step() {
       var left = deadline - Date.now();
       if (left <= 0 || tried >= SERVER_TRIES) return Promise.resolve(null);
       var url = null;
       while (at < R.LIST.length) {
         var next = R.LIST[at++];
-        if (!skip || R.host(next) !== R.host(skip)) { url = next; break; }
+        if ((!skip || R.host(next) !== R.host(skip)) && !dead[next]) { url = next; break; }
       }
       if (!url) return Promise.resolve(null);
       tried++;
       return readyBy(url, target, needsSignin, Math.min(SERVER_TEST_MS, left)).then(function (res) {
-        return res || step();
+        if (res) return res;
+        rememberFailed(target, url);
+        return step();
       });
     }
     return Promise.resolve().then(step);
@@ -1212,9 +1216,8 @@ window.WispRelays = (function () {
       note("no relay test for " + host + " this time - it did not answer a minute ago");
       return new Promise(function (done) { setTimeout(done, SKIP_SAY_MS); });
     }
-    return readyBy(saved, target, needsSignin).then(function (pass) {
-      if (pass) { forgetBlocked(); forgetMiss(); remember(pass); return; }
-      forget();
+    /* one relay that passed for this server takes its place, and one that failed loses it */
+    function search() {
       note("Your relay cannot carry " + host + " here \u2014 looking for one that can\u2026");
       return bestForServer(target, needsSignin, saved).then(function (best) {
         if (!best) {
@@ -1224,11 +1227,21 @@ window.WispRelays = (function () {
         }
         R.set(best.url);
         remember(best);
+        forgetFailed(target, best.url);
         forgetBlocked();
         forgetMiss();
         note("relay " + R.host(saved) + " could not carry " + host + " here, so the client now uses " +
           R.host(best.url));
       });
+    }
+    /* the relay in use failed this server a few minutes ago: ask the ones this browser has not seen
+       fail for it, instead of paying its test again for the same answer */
+    if (relayFailed(target, saved)) return search().catch(function () {});
+    return readyBy(saved, target, needsSignin).then(function (pass) {
+      if (pass) { forgetBlocked(); forgetMiss(); forgetFailed(target, saved); remember(pass); return; }
+      forget();
+      rememberFailed(target, saved);
+      return search();
     }).catch(function () {});
   }
 
@@ -1890,6 +1903,47 @@ window.WispRelays = (function () {
     try { localStorage.setItem(MISSED, JSON.stringify({ server: target, at: Date.now() })); } catch (e) {}
   }
   function forgetMiss() { try { localStorage.removeItem(MISSED); } catch (e) {} }
+  /* Which relays failed which servers, in the last few minutes. A miss above says nothing reached a
+     server; this says which relays were asked. Without it, a launch after the miss expires walks the
+     same dead relays again, which on a filtered network is the whole budget spent on answers the
+     browser already has. Nested map: server -> relay url -> when it failed. */
+  var FAILED = "wispcraft_relay_failed", FAILED_TTL = 5 * 60 * 1000, FAILED_MAX = 12;
+  function failedStore() {
+    try { return JSON.parse(localStorage.getItem(FAILED) || "{}") || {}; } catch (e) { return {}; }
+  }
+  /* one server's map, without the entries that are old enough to be worth asking again */
+  function failedMap(target) {
+    var map = failedStore()[target] || {}, out = {};
+    for (var url in map) {
+      if (map.hasOwnProperty(url) && Date.now() - map[url] < FAILED_TTL) out[url] = map[url];
+    }
+    return out;
+  }
+  function relayFailed(target, url) {
+    try { return !!failedMap(target)[url]; } catch (e) { return false; }
+  }
+  function rememberFailed(target, url) {
+    try {
+      var all = failedStore(), map = failedMap(target), keys;
+      map[url] = Date.now();
+      keys = Object.keys(map);
+      if (keys.length > FAILED_MAX) {
+        keys.sort(function (a, b) { return map[a] - map[b]; });
+        delete map[keys[0]];
+      }
+      all[target] = map;
+      localStorage.setItem(FAILED, JSON.stringify(all));
+    } catch (e) {}
+  }
+  function forgetFailed(target, url) {
+    try {
+      var all = failedStore(), map = all[target] || {};
+      if (!map.hasOwnProperty(url)) return;
+      delete map[url];
+      if (Object.keys(map).length) all[target] = map; else delete all[target];
+      localStorage.setItem(FAILED, JSON.stringify(all));
+    } catch (e) {}
+  }
   /* A verdict names the server it was earned for, because the relay was tested against that server:
      a pass earned for one server says nothing about another. A verdict from before this rule has no
      server and still counts when no server is picked. */

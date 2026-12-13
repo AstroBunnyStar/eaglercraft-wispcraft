@@ -13,7 +13,9 @@
  *   - a picked server is tested through the relay in use before the hand-off, a relay that cannot
  *     reach it is swapped for one that can, and a network where none reaches it still launches;
  *   - a server that nothing could reach is not tested again for a few minutes, so a filtered network
- *     does not pay the same pause on every launch.
+ *     does not pay the same pause on every launch;
+ *   - the relays that failed for that server are remembered too, so the search does not ask the same
+ *     dead relays again once the miss expires.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -34,6 +36,7 @@ const OTHER = "wss://other.example/wisp/";
 const VERDICT = "wispcraft_relay_check";
 const NO_RELAY = "wispcraft_no_relay";
 const MISSED = "wispcraft_relay_miss";
+const FAILED = "wispcraft_relay_failed";
 
 /** Timers are unref'd so a 9 s hard stop cannot keep the test process alive. */
 function timer(fn, ms) {
@@ -334,6 +337,51 @@ test("a miss older than five minutes is not trusted", async () => {
   await settle();
   assert.ok(old.servers.length >= 1, "the network may have changed, so the server is tested");
   assert.equal(old.servers[0].url, RELAY, "starting with the relay in use");
+});
+
+/* A filtered network fails the same relays for the same server. Once the miss expires the launch is
+   tested again, but not against the relays this browser already saw fail for that server. */
+
+const failedStore = (target, urls, at = Date.now()) =>
+  JSON.stringify({ [target]: Object.fromEntries(urls.map((url) => [url, at])) });
+
+test("a relay that failed for the server is remembered", async () => {
+  const first = run({ store: pinnedStore(), reach: false });
+  await settle();
+  const failed = JSON.parse(first.data[FAILED] || "{}")["blocksmc.com"] || {};
+  assert.equal(typeof failed[RELAY], "number", `the relay in use is recorded: ${JSON.stringify(first.data)}`);
+  assert.equal(typeof failed[OTHER], "number", "and so is the one the search tried");
+});
+
+test("once the miss expires, the dead relays are not asked again", async () => {
+  const first = run({ store: pinnedStore(), reach: false });
+  await settle();
+  const next = { ...first.data };
+  delete next[MISSED];
+  const again = run({ store: next, reach: false });
+  await settle();
+  assert.equal(again.probes.length, 0, "the relay in use is known dead for this server");
+  assert.equal(again.servers.length, 0, "the search does not pay for either dead relay");
+  assert.ok(again.said.some((s) => /no relay answered for blocksmc\.com just now/.test(s)),
+    `the empty search is said: ${JSON.stringify(again.said)}`);
+});
+
+test("a dead relay for one server is still asked about another", async () => {
+  const other = run({
+    store: { wispcraft_pinned_java: "minemen.club", [FAILED]: failedStore("blocksmc.com", [RELAY]) },
+  });
+  await settle();
+  assert.equal(other.servers[0].url, RELAY, "a failure belongs to the server it was seen for");
+});
+
+test("a failure older than five minutes is asked again, and its pass clears it", async () => {
+  const old = run({
+    store: pinnedStore({ [FAILED]: failedStore("blocksmc.com", [RELAY], Date.now() - 6 * 60 * 1000) }),
+  });
+  await settle();
+  assert.equal(old.servers[0].url, RELAY, "the old failure is not trusted");
+  assert.equal(JSON.parse(old.data[FAILED] || "{}")["blocksmc.com"], undefined,
+    "the pass removes the record");
 });
 
 test("a relay that reaches the server clears the miss", async () => {
