@@ -11,7 +11,9 @@
  *   - a failed test is not remembered, and one working relay is asked for instead of the whole
  *     sweep - that wait is what the player sees as a black screen;
  *   - a picked server is tested through the relay in use before the hand-off, a relay that cannot
- *     reach it is swapped for one that can, and a network where none reaches it still launches.
+ *     reach it is swapped for one that can, and a network where none reaches it still launches;
+ *   - a server that nothing could reach is not tested again for a few minutes, so a filtered network
+ *     does not pay the same pause on every launch.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -31,6 +33,7 @@ const RELAY = "wss://relay.example/wisp/";
 const OTHER = "wss://other.example/wisp/";
 const VERDICT = "wispcraft_relay_check";
 const NO_RELAY = "wispcraft_no_relay";
+const MISSED = "wispcraft_relay_miss";
 
 /** Timers are unref'd so a 9 s hard stop cannot keep the test process alive. */
 function timer(fn, ms) {
@@ -286,6 +289,58 @@ test("a pass earned for another server is not trusted", async () => {
   await settle();
   assert.equal(other.servers.length, 1, "the new server is tested");
   assert.equal(other.servers[0].host, "blocksmc.com");
+});
+
+/* A filtered network refuses the same server every time. The first miss is remembered for that
+   server, so the next launch is handed over at once instead of searching again for the same answer. */
+
+const pinnedStore = (extra = {}) => ({ wispcraft_pinned_java: "blocksmc.com", ...extra });
+
+test("a server nothing reached is remembered for a few minutes", async () => {
+  const miss = run({ store: pinnedStore(), reach: false });
+  await settle();
+  const noted = JSON.parse(miss.data[MISSED] || "null");
+  assert.equal(noted?.server, "blocksmc.com", `the miss names its server: ${JSON.stringify(miss.data)}`);
+  assert.equal(typeof noted?.at, "number", "and when it was seen");
+});
+
+test("the next launch for that server costs no test", async () => {
+  const miss = run({ store: pinnedStore(), reach: false });
+  await settle();
+  const again = run({ store: miss.data, reach: false });
+  await settle();
+  assert.equal(again.probes.length, 0, "no launch test");
+  assert.equal(again.servers.length, 0, "no server test, so no pause");
+  await new Promise((resolve) => setTimeout(resolve, 1750));
+  assert.deepEqual(again.navigations, ["play.html"], "the game is handed the tab");
+});
+
+test("a miss recorded for one server does not skip another", async () => {
+  const other = run({
+    store: pinnedStore({ [MISSED]: JSON.stringify({ server: "minemen.club", at: Date.now() }) }),
+  });
+  await settle();
+  assert.equal(other.servers.length, 1, "this server is tested on its own");
+  assert.equal(other.servers[0].host, "blocksmc.com");
+});
+
+test("a miss older than five minutes is not trusted", async () => {
+  const old = run({
+    store: pinnedStore({ [MISSED]: JSON.stringify({ server: "blocksmc.com", at: Date.now() - 6 * 60 * 1000 }) }),
+    reach: false,
+  });
+  await settle();
+  assert.ok(old.servers.length >= 1, "the network may have changed, so the server is tested");
+  assert.equal(old.servers[0].url, RELAY, "starting with the relay in use");
+});
+
+test("a relay that reaches the server clears the miss", async () => {
+  const found = run({
+    store: pinnedStore({ [MISSED]: JSON.stringify({ server: "blocksmc.com", at: Date.now() - 6 * 60 * 1000 }) }),
+  });
+  await settle();
+  assert.equal(found.servers.length, 1, "the old miss is tested again");
+  assert.equal(found.data[MISSED], undefined, "the pass clears it, so nothing is skipped later");
 });
 
 /* The directory rows are data the picker trusts: each one is written straight into the client's

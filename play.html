@@ -4845,18 +4845,23 @@ window.WispRelays = (function () {
   function relayReaches(host, target) {
     var needsSignin = !hasAccount(), saved = R.current();
     if (recentlyPassed(saved, needsSignin, target)) return Promise.resolve();
+    /* Nothing reached this server a moment ago, and a filtered network gives the same answer every
+       time: this launch is handed over at once instead of paying the pause for it again. */
+    if (recentlyMissed(target)) return Promise.resolve();
     return readyBy(saved, target, needsSignin).then(function (pass) {
-      if (pass) { forgetBlocked(); remember(pass); return; }
+      if (pass) { forgetBlocked(); forgetMiss(); remember(pass); return; }
       forget();
       note("Your relay cannot carry " + host + " here \u2014 looking for one that can\u2026");
       return bestForServer(target, needsSignin, saved).then(function (best) {
         if (!best) {
+          rememberMiss(target);
           note("no relay answered for " + host + " just now - the game opens, but the join will fail");
           return;
         }
         R.set(best.url);
         remember(best);
         forgetBlocked();
+        forgetMiss();
         note("relay " + R.host(saved) + " could not carry " + host + " here, so the client now uses " +
           R.host(best.url));
       });
@@ -5505,6 +5510,22 @@ window.WispRelays = (function () {
     try { localStorage.setItem(NO_RELAY, JSON.stringify({ at: Date.now() })); } catch (e) {}
   }
   function forgetBlocked() { try { localStorage.removeItem(NO_RELAY); } catch (e) {} }
+  /* No relay reached the picked server. The next launch for that same server is not tested again
+     for a few minutes, because a filtered network refuses that address every time: without this a
+     launch costs the search again and again for the same answer. The miss names its server, so
+     picking another one is tested as usual, and anything that reaches it clears the miss. */
+  var MISSED = "wispcraft_relay_miss", MISSED_TTL = 5 * 60 * 1000;
+  function recentlyMissed(target) {
+    try {
+      var m = JSON.parse(localStorage.getItem(MISSED) || "null");
+      if (!m || m.server !== target) return false;
+      return Date.now() - m.at < MISSED_TTL;
+    } catch (e) { return false; }
+  }
+  function rememberMiss(target) {
+    try { localStorage.setItem(MISSED, JSON.stringify({ server: target, at: Date.now() })); } catch (e) {}
+  }
+  function forgetMiss() { try { localStorage.removeItem(MISSED); } catch (e) {} }
   /* A verdict names the server it was earned for, because the relay was tested against that server:
      a pass earned for one server says nothing about another. A verdict from before this rule has no
      server and still counts when no server is picked. */
