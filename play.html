@@ -4786,7 +4786,7 @@ window.WispRelays = (function () {
      and hands over anyway, because singleplayer still works and the join hook asks the whole list
      again. Bounded twice, SERVER_TRIES relays and SERVER_BUDGET_MS in total, so a filtered network
      costs a pause rather than a launch held by a promise. */
-  var SERVER_TRIES = 4, SERVER_TEST_MS = 4000, SERVER_BUDGET_MS = 8000;
+  var SERVER_TRIES = 4, SERVER_TEST_MS = 4000, SERVER_BUDGET_MS = 8000, SKIP_SAY_MS = 1200;
 
   /* The relay dials the SRV target, so that is the address to test and to write: a bare SRV-only
      domain times out at the relay. A lookup that fails falls back to what the player typed. */
@@ -4846,8 +4846,12 @@ window.WispRelays = (function () {
     var needsSignin = !hasAccount(), saved = R.current();
     if (recentlyPassed(saved, needsSignin, target)) return Promise.resolve();
     /* Nothing reached this server a moment ago, and a filtered network gives the same answer every
-       time: this launch is handed over at once instead of paying the pause for it again. */
-    if (recentlyMissed(target)) return Promise.resolve();
+       time: this launch skips the test. The line says so, and is held a moment so it can be read -
+       that is still shorter than the search it replaces. */
+    if (recentlyMissed(target)) {
+      note("no relay test for " + host + " this time - it did not answer a minute ago");
+      return new Promise(function (done) { setTimeout(done, SKIP_SAY_MS); });
+    }
     return readyBy(saved, target, needsSignin).then(function (pass) {
       if (pass) { forgetBlocked(); forgetMiss(); remember(pass); return; }
       forget();
