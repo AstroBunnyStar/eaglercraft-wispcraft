@@ -1855,4 +1855,9 @@ With no server picked nothing changed: `relayCheck()` keeps the old probe, the `
 and the `NO_RELAY` miss. `test/launch.test.mjs` covers the four new cases - the test itself, the
 switch, the empty search, and a remembered pass for the same server costing no socket.
 
+A miss is also remembered, for that server only: `wispcraft_relay_miss` holds `{server, at}` and the
+next launch for the same server is handed over at once for 5 minutes, because a filtered network
+refuses one address every time and the search would give the same answer for the same pause. Picking
+another server is tested as usual, and any relay that reaches the server clears the miss.
+
 Not measured: a school network. The timings come from the author's link.
