@@ -1908,17 +1908,29 @@ window.WispRelays = (function () {
      same dead relays again, which on a filtered network is the whole budget spent on answers the
      browser already has. Nested map: server -> relay url -> when it failed. */
   var FAILED = "wispcraft_relay_failed", FAILED_TTL = 5 * 60 * 1000, FAILED_MAX = 12;
+  /* The whole map, cut back to what is still worth keeping: an entry older than the TTL goes, and a
+     server left with no live entry goes with it, so the key cannot hold a server forever. Pruning
+     only the server that is read would leave every other server's key in place for good. The map is
+     written back only when something was dropped. */
   function failedStore() {
-    try { return JSON.parse(localStorage.getItem(FAILED) || "{}") || {}; } catch (e) { return {}; }
+    var all, changed = false, target, map, live, url;
+    try { all = JSON.parse(localStorage.getItem(FAILED) || "{}") || {}; } catch (e) { return {}; }
+    for (target in all) {
+      if (!all.hasOwnProperty(target)) continue;
+      map = all[target] || {}; live = {};
+      for (url in map) {
+        if (!map.hasOwnProperty(url)) continue;
+        if (Date.now() - map[url] < FAILED_TTL) live[url] = map[url];
+        else changed = true;
+      }
+      if (Object.keys(live).length) all[target] = live;
+      else { delete all[target]; changed = true; }
+    }
+    if (changed) { try { localStorage.setItem(FAILED, JSON.stringify(all)); } catch (e) {} }
+    return all;
   }
   /* one server's map, without the entries that are old enough to be worth asking again */
-  function failedMap(target) {
-    var map = failedStore()[target] || {}, out = {};
-    for (var url in map) {
-      if (map.hasOwnProperty(url) && Date.now() - map[url] < FAILED_TTL) out[url] = map[url];
-    }
-    return out;
-  }
+  function failedMap(target) { return failedStore()[target] || {}; }
   function relayFailed(target, url) {
     try { return !!failedMap(target)[url]; } catch (e) { return false; }
   }

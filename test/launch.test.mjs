@@ -384,6 +384,23 @@ test("a failure older than five minutes is asked again, and its pass clears it",
     "the pass removes the record");
 });
 
+/* The key is one object, so a server read for only a moment would otherwise stay in it for good, and
+   every server ever tried would add a key that nothing removes. */
+test("a server with no live failure left is dropped from the store", async () => {
+  const store = pinnedStore({
+    [FAILED]: JSON.stringify({
+      "old.example": { [RELAY]: Date.now() - 6 * 60 * 1000 },
+      "minemen.club": { [OTHER]: Date.now() },
+    }),
+  });
+  const checked = run({ store });
+  await settle();
+  const kept = JSON.parse(checked.data[FAILED] || "{}");
+  assert.deepEqual(Object.keys(kept), ["minemen.club"],
+    `only the server with a live failure stays: ${JSON.stringify(kept)}`);
+  assert.equal(typeof kept["minemen.club"][OTHER], "number", "and its live entry is untouched");
+});
+
 test("a relay that reaches the server clears the miss", async () => {
   const found = run({
     store: pinnedStore({ [MISSED]: JSON.stringify({ server: "blocksmc.com", at: Date.now() - 6 * 60 * 1000 }) }),
