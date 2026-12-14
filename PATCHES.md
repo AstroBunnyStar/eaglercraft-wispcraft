@@ -1867,4 +1867,8 @@ The relays that failed are remembered too, in `wispcraft_relay_failed` (server -
 those relays: the relay in use goes straight to the search if it already failed this server, and the
 search steps over every relay it has seen fail for it. A relay that passes is removed from the map.
 
+The map is one object with one key per server, so it is cut back as a whole each time it is read: an
+entry older than 5 minutes goes, and a server left with no entry goes with it. Pruning only the
+server being read would keep every other server's key for good, and each new server would add one.
+
 Not measured: a school network. The timings come from the author's link.
