@@ -1998,8 +1998,9 @@ window.WispRelays = (function () {
   }
   stop = setTimeout(go, 9000);
   /* Said before go(), which now starts at once: the launch test and the picked server's test are
-     the wait, so the line that explains the wait has to be up first. */
-  say(pinned() && !hold ? "Opening " + pinned() + " \u2014 index.html?servers=1 to change"
+     the wait, so the line that explains the wait has to be up first. With ?servers=1 nothing is
+     tested until a pick, so the choose-a-server line above stays instead of being overwritten. */
+  if (!hold) say(pinned() ? "Opening " + pinned() + " \u2014 index.html?servers=1 to change"
     : "Checking the Wisp relay\u2026");
   go();
   });

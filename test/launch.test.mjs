@@ -441,3 +441,12 @@ test("the unjoinable row is listed without a working Play button", () => {
   assert.match(CONTROLLER, /if \(server\.joinable !== false\) choose\(server\.host\)/,
     "the click is guarded as well as the button");
 });
+
+/* With ?servers=1 the picker holds the launch and nothing is tested until a pick, so the
+   "Checking the Wisp relay" line must not overwrite the choose-a-server line that the picker
+   shows. */
+test("?servers=1 keeps the choose-a-server line instead of the relay wait", () => {
+  assert.match(CONTROLLER, /if \(!hold\) say\(pinned\(\) \? /,
+    "the relay wait line is skipped while the picker holds the launch");
+  assert.doesNotMatch(CONTROLLER, /say\(pinned\(\) && !hold \?/, "the old unconditional line is gone");
+});
