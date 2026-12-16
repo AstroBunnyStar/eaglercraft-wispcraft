@@ -1872,3 +1872,43 @@ entry older than 5 minutes goes, and a server left with no entry goes with it. P
 server being read would keep every other server's key for good, and each new server would add one.
 
 Not measured: a school network. The timings come from the author's link.
+
+## The join hook broke the Microsoft sign-in (2026-12-16)
+
+On the published page a player who pressed "Add an account" got no code: the panel said
+`An error occured: the relay kept failing this request (TLS handshake) for login.microsoftonline.com
+after retrying on another relay - please try again` (and once `timeout`). Reloading a fresh incognito
+tab and pressing the button again failed the same way.
+
+What was measured, in the packaged Chromium (Local browser) on 2026-12-16:
+
+| check | result |
+| --- | --- |
+| `play.html`'s own `SIGNIN_HELLO` sent through the default nightwisp relay from Node | ServerHello in 810 ms |
+| the same hello through every launcher relay from Node | 44 of 53 completed the sign-in handshake |
+| `window.wispcraft.fetchViaRelay("https://example.com/")` on the published `play.html` | `tls handshake eof` (after the 20 s deadline and one retry) |
+| the same call on the same page after `WebSocket.prototype.send` was swapped for the pristine native send from a hidden iframe | HTTP 200 |
+| the same call on a minimal page that loads only `wispcraft.js` (no `play.html`) | HTTP 200 in 563 ms; the device-code POST returned HTTP 200 with a `user_code` in 1004 ms |
+| the same minimal page with `play.html`'s SRV send hook added | failed in 1.3 s with `tls handshake eof` |
+
+The hook on `WebSocket.prototype.send` held every wisp CONNECT for the `_minecraft._tcp` lookup,
+and that caught the bundle's epoxy HTTPS client too: the CONNECT and the TLS ClientHello that follows
+it are port 443, and the client's WebAssembly buffers were overwritten by the time the lookup
+resolved and the held frame went out. Tracing the frames passed to the real `send` in the minimal page
+showed the CONNECT bytes already replaced (`[2,0,0,0,1,...]`, host text at the wrong offsets), so the
+relay closed the stream. The ClientHello replayed from Node byte for byte returned a ServerHello in
+about 0.6 s, which proved the network and the relay were fine.
+
+The hook now passes every port-443 CONNECT straight to the native `send` at once, even while a join
+lookup is pending, and never asks for its SRV record. Every frame the hook holds or queues is copied
+in the `send` call that received it, and the rewritten CONNECT is built from that copy, so a client
+that reuses its buffer after `send` returns cannot corrupt a held frame.
+
+`test/play-srv-hook.test.mjs` gained three cases: a port-443 CONNECT and the frame after it go out
+synchronously with no lookup, a held CONNECT and queued DATA are unchanged even when the caller
+overwrites both buffers straight after `send`, and a port-443 CONNECT is sent while a join lookup is
+pending. Measured after the fix on `play.html` served locally to the same browser: the sign-in panel
+showed a device code (`3PSYW237`) and no error.
+
+Not measured here: a completed Microsoft sign-in (it needs the player's account) and a live server
+join after this fix.

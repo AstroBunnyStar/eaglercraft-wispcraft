@@ -144,7 +144,7 @@ test("the lookup deadlines fit inside the hand-over and the hook's release", () 
     JSON.stringify(pairs));
 
   const handover = Number((/setTimeout\(function \(\) \{ done\(""\); \}, (\d+)\)/.exec(launcher) || [])[1]);
-  const release = Number((/setTimeout\(function \(\) \{ go\(data\); \}, (\d+)\)/.exec(hookSource) || [])[1]);
+  const release = Number((/setTimeout\(function \(\) \{ go\(held\); \}, (\d+)\)/.exec(hookSource) || [])[1]);
   check("the launcher's hand-over deadline is found", handover > 0, String(handover));
   check("the hook's release deadline is found", release > 0, String(release));
 
@@ -170,4 +170,50 @@ test("only wisp CONNECT frames are looked at", async () => {
     page.sent.length === 2 && Buffer.from(page.sent[0]).equals(Buffer.from(data)) && page.sent[1] === "a string frame",
     `${page.sent.length} frames`);
   check("no lookup is made for it", page.asked.length === 0, page.asked.join(","));
+});
+
+/* The bundle's epoxy HTTPS client speaks through the same wisp socket and reuses its WebAssembly
+   buffer the moment send() returns. Holding a port-443 CONNECT for a Minecraft SRV record sent a
+   garbled frame, the relay closed the stream and the page showed "the relay kept failing this
+   request (TLS handshake) for login.microsoftonline.com" at "Add an account" - measured on the
+   published page, 2026-12-16, while the same ClientHello replayed byte for byte by hand returned a
+   ServerHello in about 0.7 s. A port-443 CONNECT is therefore never held and never looked up. */
+test("an HTTPS CONNECT on port 443 goes out at once, without a lookup", () => {
+  const page = makePage(() => "geo.minemen.club");
+  const connect = connectFrame("login.microsoftonline.com", 443);
+  const hello = dataFrame("client hello");
+  page.socket.send(connect);
+  check("the CONNECT is sent synchronously", page.sent.length === 1 && hostOf(page.sent[0]).port === 443,
+    `${page.sent.length} frames`);
+  page.socket.send(hello);
+  check("the TLS frame after it is not queued", page.sent.length === 2, `${page.sent.length} frames`);
+  check("no SRV lookup is made for the sign-in host", page.asked.length === 0, page.asked.join(","));
+});
+
+test("a held frame the client overwrites after send still goes out intact", async () => {
+  const page = makePage(() => "geo.minemen.club");
+  const connect = connectFrame("minemen.club");
+  const queued = dataFrame("handshake");
+  page.socket.send(connect);
+  page.socket.send(queued);
+  connect.fill(0xee);
+  queued.fill(0xee);
+  await sleep(20);
+  check("the CONNECT still names the record target", page.sent.length === 2 && hostOf(page.sent[0]).host === "geo.minemen.club",
+    JSON.stringify(page.sent.map(hostOf)));
+  check("the queued frame still carries its original bytes",
+    page.sent.length === 2 && Buffer.from(page.sent[1]).equals(Buffer.from(dataFrame("handshake"))),
+    page.sent.length + " frames");
+});
+
+test("a port-443 CONNECT while a join lookup is pending does not corrupt either", async () => {
+  const page = makePage(() => undefined, { hang: true });
+  const connect = connectFrame("slow.example.net");
+  page.socket.send(connect);
+  connect.fill(0xee);
+  const https = connectFrame("login.microsoftonline.com", 443);
+  page.socket.send(https);
+  check("the HTTPS CONNECT is not queued behind the join", page.sent.length === 1 && hostOf(page.sent[0]).port === 443,
+    `${page.sent.length} frames`);
+  await sleep(20);
 });
