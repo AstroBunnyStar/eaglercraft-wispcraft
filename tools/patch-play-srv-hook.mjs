@@ -9,7 +9,9 @@
  * relay can reach (minemen.club:25565 times out; geo.minemen.club:25565 answers in ~100 ms). The hook
  * holds that one frame for the `_minecraft._tcp` answer and sends it to the record's target, releasing
  * everything the client queued behind it in order; a lookup that never answers releases the frame
- * unchanged after 2.5 s. No other frame is touched.
+ * unchanged after 2.5 s. No other frame is touched - in particular a CONNECT to port 443 is the
+ * bundle's HTTPS client, not a game join, and goes out at once. Every frame the hook holds is copied
+ * when send() is called, because the client reuses its WebAssembly buffers as soon as send() returns.
  *
  * play.html is a rebuilt artifact (the EPK payload is regenerated), so the hook is a local edit that a
  * rebuild silently drops - exactly like the bundle patches that tools/patch-wispcraft.mjs re-applies.
@@ -67,7 +69,7 @@ const HOOK = `
         host += String.fromCharCode(c);
       }
       if (host.indexOf(".") < 0 || !/^[a-z0-9][a-z0-9.-]*$/i.test(host)) return null;
-      return { host: host.toLowerCase(), port: u8[6] | (u8[7] << 8), bytes: u8 };
+      return { host: host.toLowerCase(), port: u8[6] | (u8[7] << 8), bytes: u8.slice() };
     }
     function rewrite(info, target) {
       var colon = target.lastIndexOf(":"), host = target, port = 0;
@@ -79,6 +81,12 @@ const HOOK = `
       out[7] = (port >> 8) & 0xff;
       for (var i = 0; i < host.length; i++) out[8 + i] = host.charCodeAt(i) & 0xff;
       return out;
+    }
+    /* The bundle's WebAssembly client reuses its buffer the moment send() returns: a frame held for
+       the lookup was already overwritten when it went out (the relay answered a garbled CONNECT
+       with a closed stream, "tls handshake eof"). Every frame the hook keeps is copied now. */
+    function keep(data, u8) {
+      return u8 ? u8.slice() : data;
     }
     function flush(socket, first) {
       var queue = socket.__wispQueue || [];
@@ -93,13 +101,18 @@ const HOOK = `
         else if (data && data.buffer instanceof ArrayBuffer) u8 = new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
       } catch (e) {}
       var info = connectOf(u8);
+      /* port 443 is the bundle's HTTPS client talking through the relay (the Microsoft sign-in), not
+         a Minecraft join: it has no _minecraft._tcp record, and holding it is what broke the
+         sign-in. It goes out synchronously, untouched, even while a join lookup is pending. */
+      if (info && info.port === 443) return nativeSend.apply(this, arguments);
       if (!info) {
         /* nothing goes out ahead of a CONNECT that is still waiting for its record */
-        if (this.__wispQueue) { this.__wispQueue.push(data); return; }
+        if (this.__wispQueue) { this.__wispQueue.push(keep(data, u8)); return; }
         return nativeSend.apply(this, arguments);
       }
-      if (this.__wispQueue) { this.__wispQueue.push(data); return; }
+      if (this.__wispQueue) { this.__wispQueue.push(keep(data, u8)); return; }
       var socket = this, sent = false;
+      var held = info.bytes;
       function go(frame) {
         if (sent) return;
         sent = true;
@@ -108,16 +121,16 @@ const HOOK = `
       }
       /* a DNS answer that never comes must not leave the join parked: after 2.5 s the frame goes out
          exactly as the client wrote it, which is the behaviour before this hook */
-      var timer = setTimeout(function () { go(data); }, 2500);
+      var timer = setTimeout(function () { go(held); }, 2500);
       socket.__wispQueue = [];
       resolveSrv(info.host).then(function (target) {
         if (target && target !== info.host) {
           try { window.wispcraftNote && window.wispcraftNote("srv " + info.host + " -> " + target); } catch (e) {}
           go(rewrite(info, target));
         } else {
-          go(data);
+          go(held);
         }
-      }, function () { go(data); });
+      }, function () { go(held); });
     };
 ${HOOK_CLOSE}
   })();`;
