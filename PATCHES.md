@@ -1912,3 +1912,23 @@ showed a device code (`3PSYW237`) and no error.
 
 Not measured here: a completed Microsoft sign-in (it needs the player's account) and a live server
 join after this fix.
+
+Two smaller fixes from the same audit:
+
+- With `?servers=1` the picker opened and then the launch controller immediately overwrote its
+  "Choose a server - the relay is the one in Wisp Settings." footer with "Checking the Wisp
+  relay…", although nothing is tested until a pick. The relay-wait line is now skipped while the
+  picker holds the launch (`index.html`), with a check in `test/launch.test.mjs`.
+- `tools/walk-picker.mjs` read the launcher footer in a fixed 1.2 s window, so when the relay and
+  server probes took a little longer the server-list note was missed and the walk failed even
+  though the pick, the `servers.dat` row and the hand-off were all correct. It now reads the footer
+  until the note appears or the page hands over.
+
+Re-run after both changes (local server serving this tree, fresh browser profile):
+`node tools/walk-picker.mjs` exited 0 - the note read "blocksmc.com added to your server list as a
+Wisp entry for ccc.blocksmc.com:25565", `servers.dat` held the matching
+`eagler-wisp:wss://7x0pkhvh21mi0001.nightwisp.me.cdn.cloudflare.net/wisp/?target=ccc.blocksmc.com:25565`
+row, and the join frames showed the BlocksMC world. On the published site after this fix, both the
+fresh incognito tab (default nightwisp relay, then anura.pro after a relay switch) and the saved
+profile (truffled.lol, expired `Lunamix_` token) showed a device code in the sign-in panel with no
+error.

@@ -338,17 +338,25 @@ async function walk(chrome) {
     logs.length = 0;
     await click(play.x, play.y, 0);
     await shot("note");
-    /* read the footer inside the launcher's 1.6 s hold, in one round trip */
-    const notes = await evaluate(`(async () => {
-      const out = [];
-      for (let i = 0; i < 30; i++) {
-        const box = document.getElementById("picksay"), text = box ? box.textContent : "";
-        if (text && out[out.length - 1] !== text) out.push(text);
-        await new Promise((r) => setTimeout(r, 40));
-      }
-      return out;
-    })()`);
-    const said = (Array.isArray(notes) ? notes : []).find((t) => /server list/.test(t)) || "";
+    /* read the footer until the server-list note appears or the hand-off lands. The relay and
+       server tests run before the note, so their time is part of the wait: a fixed 1.2 s window
+       missed the note whenever the two probes took longer than that. */
+    const notes = [];
+    let said = "";
+    const noteDeadline = Date.now() + 15000;
+    while (Date.now() < noteDeadline) {
+      let text = "";
+      try {
+        text = String(await evaluate("(() => { const b = document.getElementById('picksay'); return b ? b.textContent : ''; })()"));
+      } catch (e) { text = ""; }
+      if (text && notes[notes.length - 1] !== text) notes.push(text);
+      if (/server list/.test(text)) { said = text; break; }
+      let where = "";
+      try { where = String(await evaluate("location.pathname")); } catch (e) { where = "/play.html"; }
+      if (where === "/play.html") break;
+      await sleep(80);
+    }
+    if (!said) said = notes.find((t) => /server list/.test(t)) || "";
     say(`  note: ${said || "(none)"}`);
     if (!/added to your server list as a Wisp entry for \S+:\d+/.test(said) &&
         !/now joins as a Wisp entry for \S+:\d+/.test(said)) {
