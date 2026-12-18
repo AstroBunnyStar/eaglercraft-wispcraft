@@ -1932,3 +1932,43 @@ row, and the join frames showed the BlocksMC world. On the published site after 
 fresh incognito tab (default nightwisp relay, then anura.pro after a relay switch) and the saved
 profile (truffled.lol, expired `Lunamix_` token) showed a device code in the sign-in panel with no
 error.
+
+## Client-side quality-of-life controls (`play.html`, 2026-12-17)
+
+A page-level `<script id="wispcraft-qol">` sits in `play.html` just before the `eag-inline-decoder`
+payload, so the single-file build carries it from `main` with no second copy. It runs after the
+head script and stays on the page: nothing here changes movement, reach, cooldowns or world data,
+and it opens no socket and sends no request of its own.
+
+| Feature | Default | How it behaves |
+| --- | --- | --- |
+| Hold-to-zoom | `C` held, 4x | Scales the game canvas with a CSS `transform` (eased by `requestAnimationFrame`). Needs pointer lock. While zoomed, mouse `movementX/Y` (and `webkitMovement*`) are divided by the zoom factor in window capture listeners, so the aim slows down with the view. Key, amount (1.5x-8x) and mouse scaling release on keyup, pointer-lock loss, blur or panel open. |
+| Full bright | `G` toggles, on, 100% | Drives the existing lightmap hook (`window.__wispcraftFullBright`): `disabled` switches it, `brightness` slides the rewrite between the original lightmap (0%) and pure white (100%). Only the proven 16x16 lightmap texture upload is edited. If the page booted with full bright off, the QoL toggle re-hooks the live canvas once through `window.__wispcraftFullBrightHook`. Still compatible with `wispcraft_fullbright` and `?fullbright=0`. |
+| Brightness / gamma | 100% | The same slider, 0-100 in 5% steps; intermediate values lift dark pixels and keep some shading (`src + round((255 - src) * k)`). |
+| Toggle sprint | `R` toggles, off | When on and pointer-locked, holding forward (`W`/`ArrowUp`) dispatches the client's own default Sprint key (`ControlLeft`) on the canvas, and releases it on sneaking, keyup, pointer-lock loss or blur. The server sees a normal sprint, exactly as if the player held Ctrl. |
+| Keystrokes | off | Read-only HUD at bottom left: W/A/S/D, Space, Shift, Ctrl, LMB, RMB. No coordinates: the page cannot read the player's position from the compiled WebAssembly payload without editing it. |
+| Render distance | buttons 2/4/8/12/16 | Reads the client's own saved settings (`localStorage _eaglercraftX.g`, base64 gzip), replaces only the `renderDistance:N` line, recompresses and stores it. Applies on the next page reload (the panel notes this and offers a Reload page button). If the browser cannot decompress/compress here, the panel says so and points at the game's video settings. |
+| FPS and ping | in the panel | FPS counts page animation frames while the panel is open. Ping is the status ping of the last server joined, via `window.wispcraftPingTarget(host, port)` (the existing relay probe), refreshed every 8 s while the panel is open. The join watcher wraps `WebSocket.prototype.send` only to read the Wisp CONNECT host/port and wraps `window.wispcraftNote` to follow an SRV rewrite; it never alters the frame. Without a join the panel says "not joined to a server". |
+| Settings panel | bottom-right "Client settings" button, or Right Shift while pointer-locked | Escape or Done closes it. Settings live in `localStorage wispcraft_qol`. Key rebinding captures the next key; Escape cancels; a key already used by another QoL action is refused with a note. |
+
+Default client bindings `C` (save toolbar), `G` (quick actions) and `O` (friends) are untouched by
+the page; the QoL hotkeys are consumed at window capture (`preventDefault` +
+`stopImmediatePropagation`) only while their condition holds (pointer lock for zoom, full bright,
+sprint and settings), so the game does not receive the same press twice.
+
+Verified (local static server on `127.0.0.1:8765`, packaged Chromium, fresh incognito tab):
+the page booted and `window.__wispcraftQol` existed; the panel opened, showed the keys `C`, `G`,
+`R`, `Right Shift`, `Now: 4` for render distance, and "not joined to a server" for ping; the
+brightness slider at 50% set `__wispcraftFullBright.brightness` to 50 and the state to 50; the full
+bright checkbox wrote `wispcraft_fullbright` `0`/`1` and set `disabled` true/false; the render
+distance button `8` rewrote `_eaglercraftX.g` to `renderDistance:8` while keeping
+`simulationDistance` and other lines; the keystrokes HUD showed after the panel closed. The FPS
+field stayed `--` in that tab because the preview tab was hidden and `requestAnimationFrame` does
+not fire in a hidden tab; the zoom/mouse-scaling/sprint/pointer-lock paths are covered in
+`test/client-qol.test.mjs` with a fake DOM (needs pointer lock, scales the transform and the mouse
+delta by 1/scale, releases on unlock, dispatches only `ControlLeft` for sprint).
+
+Not measured here: a live in-game zoom with a real pointer lock and a live join with a rendered
+world (the player's account and a server are needed), and an actual FPS count in a visible tab.
+The brightness lightmap mix is tested in `test/seed-and-blob.test.mjs` (50% gives the midpoint,
+0% leaves the upload, 100% is white).
