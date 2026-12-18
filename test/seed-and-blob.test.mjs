@@ -555,6 +555,37 @@ test("a 16x16 texture that is not a lightmap is left alone even when it arrives 
   assert.ok([].every.call(lastUpload(gl)[9], (v) => v === 255), "the lightmap is whitened");
   assert.equal(client.fullBright().proven, "lightmap", "because this is the one that looks like one");
 });
+test("the brightness slider mixes the lightmap between the original and white", async () => {
+  const client = run(accountEntries());
+  await settle();
+  const gl = fakeGl();
+  const hooked = client.win().__wispcraftFullBrightHook(gl);
+  const ramp = lightmapRamp();
+  const upload = (px) => hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
+  hooked.bindTexture(3553, "lightmap");
+  upload(ramp);
+  upload(ramp);
+  upload(ramp);
+  assert.equal(client.fullBright().brightness, 100, "default brightness is pure white");
+
+  client.fullBright().brightness = 50;
+  upload(ramp);
+  const half = lastUpload(gl)[9];
+  assert.notEqual(half, ramp, "half brightness changes the upload");
+  for (let i = 0; i < ramp.length; i += 4) {
+    assert.equal(half[i], ramp[i] + Math.round((255 - ramp[i]) * 0.5), "halfway to white");
+  }
+  assert.ok(half[0] > ramp[0] && half[0] < 255, "dark pixels are lifted but not flattened");
+
+  client.fullBright().brightness = 0;
+  upload(ramp);
+  assert.equal(lastUpload(gl)[9], ramp, "zero brightness leaves the original lightmap");
+
+  client.fullBright().brightness = 100;
+  upload(ramp);
+  assert.ok([].every.call(lastUpload(gl)[9], (v) => v === 255), "100 is white again");
+});
+
 test("full bright off from storage hands the context back untouched", async () => {
   const client = run(accountEntries().concat([["wispcraft_fullbright", "0"]]));
   await settle();
