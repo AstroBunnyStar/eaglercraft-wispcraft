@@ -740,31 +740,43 @@ both store fallbacks, and the `file://` case where `history.replaceState` throws
 
 The client is a compiled WebAssembly payload, so nothing in the page can edit its renderer. What the
 page does instead is wrap `HTMLCanvasElement.prototype.getContext`: a `webgl`/`webgl2` context comes
-back with `activeTexture`, `bindTexture`, `texImage2D` and `texSubImage2D` intercepted. Minecraft
-builds a 16x16 RGBA lightmap in texture unit 1 whenever the light level changes, and multiplies every
-world fragment by it; the wrapper replaces that upload's pixels with white, which is the result a
-gamma/lightmap mod gives.
+back with `bufferSubData` and `bufferData` intercepted.
 
-Neither position nor arrival order is proof. A texture proves itself by what it is and what it keeps
-doing: r, g and b within 8 of each other in every pixel with more than one level of grey (a lightmap
-is a grey ramp; a flat or coloured 16x16 texture is not one), on three separate uploads. Until then
-nothing is rewritten, so a texture of any other kind is passed through untouched however early it
-arrives; once one proves itself, only that texture is rewritten, whatever else comes after. The
-texture unit is deliberately not part of the test - this client uploads its lightmap on unit 0, where
-a vanilla build uses unit 1, and the unit-1 16x16 texture it does have is a colour texture.
+This client (Eaglercraft 26.3, `zeus/master`) does not upload its lightmap as a 16x16 texture. Its
+lightmap is drawn by a fragment shader that reads a 23-float std140 uniform block named
+`LightmapInfo` (`SkyFactor`, `BlockFactor`, `NightVisionFactor`, `DarknessScale`,
+`BossOverlayWorldDarkeningFactor`, `BrightnessFactor`, `BlockLightTint`, `SkyLightColor`,
+`AmbientColor`, `NightVisionColor`), 92 bytes in all. The client uploads that block every frame with
+`bufferSubData` on a uniform buffer at byte offset 0, handed over as an `Int8Array` view over its
+heap; the terrain then samples the lightmap texture that shader pass draws. Live probing in a world
+showed the old hook (16x16 RGBA texture uploads on the lightmap texture, grey ramp three times)
+never matched: the 16x16 uploads in the menu are static texture assets, each to its own new texture
+and never repeated, and in a world the light level comes from this uniform block instead. That is
+why full bright did nothing.
 
-`window.__wispcraftFullBright` counts `hits` and `missed`, names the `proven` texture id and keeps up
-to eight rejected uploads as `[unit, channel drift, lowest, highest]`, so a report says what arrived
-and why it was refused.
+The hook now rewrites only an upload that starts at byte 0 of a uniform buffer and carries exactly
+this 92-byte block with finite floats in its named fields (the std140 padding words 6, 7, 11, 15 and
+19 are left as the client sent them: it writes stray values such as the viewport size there). Every
+other upload - textures, vertex data, other uniform blocks - is passed through untouched, and the
+caller's array is always left unchanged (the rewrite is a fresh copy). Brightness runs from 0 (the
+client's own block, untouched) to 100 (a constant white ambient with the sky, block light, darkness
+and overlay terms cleared), so the lightmap shader writes white; values between blend the shader
+colour linearly from the vanilla lightmap toward white (`ambient * (1 - k) + k`, sky/block tints and
+the darkening terms at `1 - k`, the light factors and gamma term unchanged). It is drawing only:
+nothing is sent to the server and nothing is written into the world.
 
-What the client actually does, measured by watching its uploads: the first 16x16 upload the page
-sees is on **unit 0**, a boot brings about two hundred distinct 16x16 grey-ramp textures (the
-individual assets), and the single 16x16 texture it uploads on unit 1 is a colour texture - channel
-drift 248 - not a lightmap. So the old "first 16x16 on unit 1" rule whitened that colour texture
-and never touched lighting. With the proof in place nothing is whitened at the menu, which is the
-correct behaviour for a page that has not drawn a world yet. The mod therefore stays inert until one
-texture receives a grey ramp three times, which is what an in-world lightmap does every time the
-light changes.
+`window.__wispcraftFullBright` counts `hits` and `missed`, names the block as `proven` `"lightmap"`,
+and keeps up to eight uploads as `[SkyFactor, BlockFactor, BrightnessFactor, strength]`. Off with
+localStorage `wispcraft_fullbright = "0"`, `play.html?fullbright=0`, or
+`window.__wispcraftFullBright.off()` live; the context is then handed back untouched.
+
+Live check (local static server on 127.0.0.1:8790, headless Chrome 159 with SwiftShader, the same
+Chrome profile, a singleplayer world created in the page, `/time set midnight`): with full bright
+off the night frame measured mean luminance 10.37 (central region, 90th percentile 14; terrain band
+12.52 / 20); on at 0% 10.32 / 14; on at 50% 14.94 / 36 (terrain 25.17 / 50); on at 100% 17.59 / 48
+(terrain 32.44 / 67). `__wispcraftFullBright` showed `proven: "lightmap"` and a growing `hits`
+count. The screenshots are local test output (not committed): `.tmp/proof/fullbright-night-off.png`,
+`fullbright-night-on-0.png`, `fullbright-night-on-50.png`, `fullbright-night-on-100.png`.
 
 ### The Player Skin picker (`play.html` head script)
 
@@ -1943,8 +1955,8 @@ and it opens no socket and sends no request of its own.
 | Feature | Default | How it behaves |
 | --- | --- | --- |
 | Hold-to-zoom | `C` held, 4x | Scales the game canvas with a CSS `transform` (eased by `requestAnimationFrame`). Needs pointer lock. While zoomed, mouse `movementX/Y` (and `webkitMovement*`) are divided by the zoom factor in window capture listeners, so the aim slows down with the view. Key, amount (1.5x-8x) and mouse scaling release on keyup, pointer-lock loss, blur or panel open. |
-| Full bright | `G` toggles, on, 100% | Drives the existing lightmap hook (`window.__wispcraftFullBright`): `disabled` switches it, `brightness` slides the rewrite between the original lightmap (0%) and pure white (100%). Only the proven 16x16 lightmap texture upload is edited. If the page booted with full bright off, the QoL toggle re-hooks the live canvas once through `window.__wispcraftFullBrightHook`. Still compatible with `wispcraft_fullbright` and `?fullbright=0`. |
-| Brightness / gamma | 100% | The same slider, 0-100 in 5% steps; intermediate values lift dark pixels and keep some shading (`src + round((255 - src) * k)`). |
+| Full bright | `G` toggles, on, 100% | Drives the lightmap hook (`window.__wispcraftFullBright`): `disabled` switches it, `brightness` slides the rewrite of the 92-byte `LightmapInfo` uniform block between the client's own block (0%) and a white ambient (100%). Only that uniform block upload is edited. If the page booted with full bright off, the QoL toggle re-hooks the live canvas once through `window.__wispcraftFullBrightHook`. Still compatible with `wispcraft_fullbright` and `?fullbright=0`. |
+| Brightness / gamma | 100% | The same slider, 0-100 in 5% steps; intermediate values blend the lightmap colour linearly toward white (`ambient * (1 - k) + k`, sky/block tints and darkening terms at `1 - k`), so dark areas lift and keep some shading. |
 | Toggle sprint | `R` toggles, off | When on and pointer-locked, holding forward (`W`/`ArrowUp`) dispatches the client's own default Sprint key (`ControlLeft`) on the canvas, and releases it on sneaking, keyup, pointer-lock loss or blur. The server sees a normal sprint, exactly as if the player held Ctrl. |
 | Keystrokes | off | Read-only HUD at bottom left: W/A/S/D, Space, Shift, Ctrl, LMB, RMB. No coordinates: the page cannot read the player's position from the compiled WebAssembly payload without editing it. |
 | Render distance | buttons 2/4/8/12/16 | Reads the client's own saved settings (`localStorage _eaglercraftX.g`, base64 gzip), replaces only the `renderDistance:N` line, recompresses and stores it. Applies on the next page reload (the panel notes this and offers a Reload page button). If the browser cannot decompress/compress here, the panel says so and points at the game's video settings. |
@@ -1968,7 +1980,33 @@ not fire in a hidden tab; the zoom/mouse-scaling/sprint/pointer-lock paths are c
 `test/client-qol.test.mjs` with a fake DOM (needs pointer lock, scales the transform and the mouse
 delta by 1/scale, releases on unlock, dispatches only `ControlLeft` for sprint).
 
-Not measured here: a live in-game zoom with a real pointer lock and a live join with a rendered
-world (the player's account and a server are needed), and an actual FPS count in a visible tab.
-The brightness lightmap mix is tested in `test/seed-and-blob.test.mjs` (50% gives the midpoint,
-0% leaves the upload, 100% is white).
+Not measured in that 2026-12-17 run: a live in-game zoom with a real pointer lock, a live join with
+a rendered world, and an actual FPS count in a visible tab. The brightness lightmap mix is tested in
+`test/seed-and-blob.test.mjs`.
+
+## Full bright fixed for the 26.3 renderer (`play.html`, 2026-12-18)
+
+Root cause and the new hook are described under "Full bright that works on servers" above: this
+client's lightmap is computed from a `LightmapInfo` uniform block, not from a 16x16 texture upload,
+so the old hook never rewrote anything.
+
+Verified in the same local singleplayer world and profile, at midnight, with the page served from
+this tree: G toggled full bright off and on through the page's key handler (`disabled` true -> mean
+luminance 10.35; `disabled` false at 100% -> 18.67, 90th percentile 53); the settings panel opened
+on Right Shift and listed `Hold key C`, `Zoom amount 4x`, `Toggle key G`, `Brightness / gamma
+100%`; its brightness slider at 50% set `__wispcraftFullBright.brightness` and the QoL state to 50;
+Escape closed the panel; holding C put `transform: scale(3.4195)` on the game canvas and releasing
+it eased back toward 1.
+
+Not measured: a real browser pointer lock. Headless Chrome 159 refused `requestPointerLock` with
+`WrongDocumentError: The root document of this element is not valid for pointer lock`, and a normal
+window could not be kept in front on the user's desktop. The pointer-lock flag was therefore held
+open for the live key checks above by defining `document.pointerLockElement` for the test and
+sending `pointerlockchange`; the same code path is covered by `test/client-qol.test.mjs` with a
+fake DOM. Also not measured: a live join on a server (singleplayer only).
+
+The hook tests in `test/seed-and-blob.test.mjs` drive a fake WebGL context: a 92-byte block on a
+uniform buffer (as `Float32Array`, a sub-range, `bufferData`, and the `Int8Array` heap view the client
+sends) is rewritten; a projection-sized block, an offset upload, a non-uniform target and another
+size are left alone; the padding words pass through; 50% gives the midpoint blend; 0% leaves the
+block; 100% gives white ambient; and full bright off from storage hands the context back untouched.
