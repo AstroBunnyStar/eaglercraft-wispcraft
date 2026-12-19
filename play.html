@@ -900,12 +900,16 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
   showBoot(bootCount());
 
   /* Full bright. The client is a compiled WebAssembly payload, so this page cannot edit its renderer;
-     what it can do is hand the client a canvas whose WebGL context rewrites exactly one texture.
-     Minecraft builds a 16x16 RGBA lightmap in texture unit 1 whenever the light changes, and the world
-     shader multiplies every block by it - filling that upload with white is what a gamma/lightmap mod
-     does. It is drawing only: nothing is sent to the server and nothing is written into the world, so
-     it works on any server and no server can reset it. Off with localStorage wispcraft_fullbright =
-     "0", play.html?fullbright=0, or window.__wispcraftFullBright.off() live. */
+     what it can do is hand the client a canvas whose WebGL context rewrites one small uniform buffer.
+     The world's lightmap is made by a fragment shader that reads the std140 block "LightmapInfo"
+     (SkyFactor, BlockFactor, NightVisionFactor, DarknessScale, BossOverlayWorldDarkeningFactor,
+     BrightnessFactor, BlockLightTint, SkyLightColor, AmbientColor, NightVisionColor - 23 floats,
+     92 bytes). The client uploads that block with bufferSubData on a uniform buffer at offset 0
+     every frame. Pushing sky and block light to full, ambient to white and the darkening terms to
+     zero makes the lightmap white, which is what a gamma / full bright mod does. It is drawing only:
+     nothing is sent to the server and nothing is written into the world, so it works on any server
+     and no server can reset it. Off with localStorage wispcraft_fullbright = "0",
+     play.html?fullbright=0, or window.__wispcraftFullBright.off() live. */
   var FULLBRIGHT_KEY = "wispcraft_fullbright";
   var fullBrightState = { installed: false, patched: 0, hits: 0, missed: 0, proven: null, samples: [], disabled: false, brightness: 100 };
   try {
@@ -919,91 +923,96 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
   }
   function fullBright(gl) {
     if (!gl || fullBrightState.disabled || !fullBrightWanted()) return gl;
-    var unit = 0, bound = null, light = null;
-    var white = new Uint8Array(16 * 16 * 4);
-    for (var i = 0; i < white.length; i++) white[i] = 255;
-    var active = gl.activeTexture, bind = gl.bindTexture, image = gl.texImage2D, sub = gl.texSubImage2D;
-    var ids = typeof WeakMap === "function" ? new WeakMap() : null, nextId = 1;
-    var seen = Object.create ? Object.create(null) : {};
-    function idOf(tex) {
-      if (!tex) return null;
-      if (typeof tex !== "object" || !ids) return String(tex);
-      var n = ids.get(tex);
-      if (!n) { n = nextId++; ids.set(tex, n); }
+    try { if (gl.__wispcraftFullBrightHooked) return gl; } catch (e) {}
+    var UBO = gl.UNIFORM_BUFFER;
+    if (UBO === undefined || typeof gl.bufferSubData !== "function" || typeof gl.bufferData !== "function") return gl;
+    /* 23 floats = 6 float fields + four vec3 fields with std140 padding: 92 bytes in all */
+    var BLOCK_FLOATS = 23;
+    var sub = gl.bufferSubData, data = gl.bufferData;
+    function strength() {
+      var n = Number(fullBrightState.brightness);
+      if (!isFinite(n)) n = 100;
+      if (n < 0) n = 0;
+      if (n > 100) n = 100;
       return n;
     }
-    /* A lightmap is a grey ramp - r, g and b within rounding of each other, more than one level of
-       grey - and the same texture receives it again and again as the light changes. A texture proves
-       itself by being that on three separate uploads; nothing is rewritten before it does, so a 16x16
-       texture of any other kind is passed through untouched however early it arrives. Arrival order and
-       texture unit are not part of the test: this client uploads its 16x16 assets on unit 0, and the
-       one it puts on unit 1 is a colour texture, so neither says anything about lighting. */
-    var PROOF = 3, GREY_TOL = 8;
-    function rampOf(px) {
-      var low = 255, high = 0, delta = 0;
-      for (var i = 0; i < px.length; i += 4) {
-        var r = px[i], g = px[i + 1], b = px[i + 2], d = r - g, e = g - b;
-        if (d < 0) d = -d;
-        if (e < 0) e = -e;
-        if (d > delta) delta = d;
-        if (e > delta) delta = e;
-        if (r < low) low = r;
-        if (r > high) high = r;
+    /* A lightmap block is the 23-float block with finite floats in its named fields. The std140
+       padding words (6, 7, 11, 15 and 19) are never written by the shader block, so the client
+       leaves stray values there (a viewport size, a fog distance); they are copied through
+       untouched and not checked. Only an upload that starts at byte 0 of a uniform buffer and
+       carries exactly this 23-float block is rewritten; every other upload (a texture, vertex
+       data, another uniform block) is passed through untouched. The caller's array is never
+       changed: the rewrite works on a fresh copy. */
+    var FIELDS = [0, 1, 2, 3, 4, 5, 8, 9, 10, 12, 13, 14, 16, 17, 18, 20, 21, 22];
+    function boost(src) {
+      if (!src || src.length !== BLOCK_FLOATS) return null;
+      var a = new Float32Array(BLOCK_FLOATS);
+      for (var i = 0; i < BLOCK_FLOATS; i++) a[i] = src[i];
+      for (var f = 0; f < FIELDS.length; f++) {
+        var v = a[FIELDS[f]];
+        if (typeof v !== "number" || !isFinite(v) || v < -32 || v > 32) return null;
       }
-      return { ramp: delta <= GREY_TOL && high > low, delta: delta, low: low, high: high };
+      fullBrightState.hits++;
+      if (fullBrightState.samples.length < 8) {
+        fullBrightState.samples.push([a[0], a[1], a[5], Math.round(strength())]);
+      }
+      if (fullBrightState.proven === null) fullBrightState.proven = "lightmap";
+      var k = strength() / 100;
+      /* brightness 0 is the vanilla block; 100 makes the shader output pure white; values between
+         blend the shader's colour linearly from the vanilla lightmap toward white (k + (1 - k) *
+         vanilla): a constant ambient of k, and the vanilla sky, block, darkness and overlay terms
+         kept at 1 - k of their strength. The sky/block factors and the gamma term stay as the
+         client sent them, so the shape of the shading is the same and only its level rises. */
+      if (k <= 0) return null;
+      var keep = 1 - k;
+      for (var c = 16; c <= 18; c++) a[c] = a[c] * keep + k;  /* AmbientColor */
+      for (var c = 12; c <= 14; c++) a[c] = a[c] * keep;      /* SkyLightColor */
+      for (var c = 8; c <= 10; c++) a[c] = a[c] * keep;       /* BlockLightTint */
+      a[3] = a[3] * keep;                                     /* DarknessScale */
+      a[4] = a[4] * keep;                                     /* BossOverlayWorldDarkeningFactor */
+      return a;
     }
-    function upload(orig, atW, atH, atF, atT, atP) {
-      return function () {
-        var a = arguments;
-        if (!fullBrightState.disabled && a[atW] === 16 && a[atH] === 16 && a[atF] === gl.RGBA &&
-            a[atT] === gl.UNSIGNED_BYTE && a[atP] && a[atP].length === 1024) {
-          var id = idOf(bound);
-          if (id !== null && light === null) {
-            var look = rampOf(a[atP]);
-            /* a few uploads kept for a report, so it can say what arrived and how it looked */
-            if (fullBrightState.samples.length < 8) {
-              fullBrightState.samples.push([unit, look.delta, look.low, look.high]);
-            }
-            if (look.ramp) seen[id] = (seen[id] || 0) + 1;
-            if (seen[id] >= PROOF) {
-              light = id;
-              fullBrightState.proven = id;
-            } else {
-              fullBrightState.missed++;
-              return orig.apply(gl, a);
-            }
-          }
-          if (id !== null && light === id) {
-            var strength = Number(fullBrightState.brightness);
-            if (!isFinite(strength)) strength = 100;
-            if (strength < 0) strength = 0;
-            if (strength > 100) strength = 100;
-            /* brightness 0 is the vanilla lightmap; 100 is pure white, as before; values between
-               lift the dark pixels and keep some shading, which is the gamma slider the settings
-               panel offers. Still only this upload is touched, never a packet or a world write. */
-            fullBrightState.hits++;
-            if (strength <= 0) return orig.apply(gl, a);
-            var copy = Array.prototype.slice.call(a);
-            if (strength >= 100) {
-              copy[atP] = white;
-            } else {
-              var src = a[atP], lit = new Uint8Array(src.length), k = strength / 100;
-              for (var j = 0; j < src.length; j++) lit[j] = src[j] + Math.round((255 - src[j]) * k);
-              copy[atP] = lit;
-            }
-            return orig.apply(gl, copy);
-          }
-        }
-        return orig.apply(gl, a);
-      };
+    function blockAt(src, srcOffset, length) {
+      /* the client hands the block over as raw bytes (an Int8Array over its heap) or as floats, so
+         the test is on the byte count, not on the view type */
+      if (!src || typeof src !== "object" || typeof src.byteLength !== "number") return null;
+      if (typeof Float32Array !== "function") return null;
+      var bpe = src.BYTES_PER_ELEMENT || 1;
+      var start = srcOffset > 0 ? (srcOffset | 0) * bpe : 0;
+      var avail = src.byteLength - start;
+      if (length !== undefined && length !== null && (length | 0) * bpe < avail) avail = (length | 0) * bpe;
+      if (start < 0 || avail !== 92) return null;
+      var buf = src.buffer || src;
+      var base = (src.byteOffset || 0) + start;
+      if (base % 4 !== 0 || base + 92 > buf.byteLength) return null;
+      try { return new Float32Array(buf, base, BLOCK_FLOATS); } catch (e) { return null; }
+    }
+    function rewriteSub() {
+      var a = arguments;
+      if (!a || a.length < 3 || fullBrightState.disabled) return sub.apply(gl, a);
+      if (a[0] !== UBO || a[1] !== 0) { fullBrightState.missed++; return sub.apply(gl, a); }
+      var view = blockAt(a[2], a[3], a[4]);
+      var lit = view ? boost(view) : null;
+      if (!lit) { fullBrightState.missed++; return sub.apply(gl, a); }
+      return sub.call(gl, a[0], a[1], lit, 0, BLOCK_FLOATS);
+    }
+    function rewriteData() {
+      var a = arguments;
+      if (!a || a.length < 2 || fullBrightState.disabled) return data.apply(gl, a);
+      if (a[0] !== UBO) { fullBrightState.missed++; return data.apply(gl, a); }
+      var view = blockAt(a[1], a[3], a[4]);
+      var lit = view ? boost(view) : null;
+      if (!lit) { fullBrightState.missed++; return data.apply(gl, a); }
+      return data.call(gl, a[0], lit, a[2] === undefined ? gl.STATIC_DRAW : a[2]);
     }
     try {
-      gl.activeTexture = function (u) { unit = u; return active.apply(gl, arguments); };
-      gl.bindTexture = function (target, tex) { bound = tex; return bind.apply(gl, arguments); };
-      gl.texImage2D = upload(image, 3, 4, 6, 7, 8);
-      gl.texSubImage2D = upload(sub, 4, 5, 6, 7, 8);
-      fullBrightState.installed = gl.texSubImage2D !== sub && gl.activeTexture !== active;
-      fullBrightState.patched++;
+      gl.bufferSubData = rewriteSub;
+      gl.bufferData = rewriteData;
+      fullBrightState.installed = gl.bufferSubData !== sub && gl.bufferData !== data;
+      if (fullBrightState.installed) {
+        try { gl.__wispcraftFullBrightHooked = true; } catch (e) {}
+        fullBrightState.patched++;
+      }
     } catch (e) { fullBrightState.installed = false; }
     return gl;
   }
@@ -2609,8 +2618,8 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
 
 <script id="wispcraft-qol">
 /* Client-side quality-of-life controls. Everything here stays on this page: zoom is a CSS transform
-   on the game canvas, the mouse delta is scaled while it is active, full bright only edits the
-   lightmap texture upload, toggle sprint only holds the client's own Sprint key while moving
+   on the game canvas, the mouse delta is scaled while it is active, full bright only rewrites the
+   world lightmap's settings block, toggle sprint only holds the client's own Sprint key while moving
    forward, the keystrokes overlay is a read-out, and render distance writes the client's own saved
    setting for the next reload. No packet is invented and no reach, speed or movement value is
    changed. Settings live in localStorage wispcraft_qol; full bright stays compatible with the old
@@ -3221,7 +3230,7 @@ A.fetchViaRelay=async function(u,i){try{return await LA(u,i)}catch(e){var m=Stri
     ui.brightnessOut = makeEl("b", "wq-out", "100%");
     br.appendChild(ui.brightnessOut);
     secFb.appendChild(br);
-    secFb.appendChild(makeEl("div", "wq-muted", "Only the lightmap texture is brightened; caves and night get lighter. No packets change."));
+    secFb.appendChild(makeEl("div", "wq-muted", "Only the world lightmap is brightened; caves and night get lighter. No packets change."));
     card.appendChild(secFb);
 
     var secExtras = makeEl("div", "wq-sec", "");

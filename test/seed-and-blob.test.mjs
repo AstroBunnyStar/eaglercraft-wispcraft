@@ -458,132 +458,151 @@ test("a player who comes back later is not shown anything", async () => {
 
 function fakeGl() {
   const gl = {
-    RGBA: 6408,
-    UNSIGNED_BYTE: 5121,
-    TEXTURE0: 33984,
-    TEXTURE1: 33985,
+    UNIFORM_BUFFER: 35345,
+    ARRAY_BUFFER: 34962,
+    STATIC_DRAW: 35044,
     calls: [],
-    activeTexture(unit) { this.calls.push(["activeTexture", unit]); },
-    bindTexture(target, tex) { this.calls.push(["bindTexture", target, tex]); },
-    texImage2D(...args) { this.calls.push(["texImage2D"].concat(args)); },
-    texSubImage2D(...args) { this.calls.push(["texSubImage2D"].concat(args)); },
+    bufferData(target, data, usage) { this.calls.push(["bufferData", target, data, usage]); },
+    bufferSubData(target, offset, data, srcOffset, length) { this.calls.push(["bufferSubData", target, offset, data, srcOffset, length]); },
   };
   return gl;
 }
 
-const lastUpload = (gl) => gl.calls.filter((c) => c[0] === "texSubImage2D").pop();
+const lastSub = (gl) => gl.calls.filter((c) => c[0] === "bufferSubData").pop();
+const lastData = (gl) => gl.calls.filter((c) => c[0] === "bufferData").pop();
 
-/* Minecraft's lightmap: one grey ramp, r=g=b, many levels of it */
-function lightmapRamp() {
-  const px = new Uint8Array(1024);
-  for (let i = 0; i < 256; i++) {
-    const v = 4 + ((i * 250) / 255) | 0;
-    px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = v;
-    px[i * 4 + 3] = 255;
-  }
-  return px;
+/* Minecraft's lightmap settings: the 23-float std140 block "LightmapInfo" the lightmap shader reads */
+function lightmapBlock() {
+  const a = new Float32Array(23);
+  a[0] = 0.24; a[1] = 1.4; a[2] = 0; a[3] = 0; a[4] = 0; a[5] = 0.5;
+  a[8] = 0.85; a[9] = 0.55; a[10] = 1;
+  a[12] = 0.48; a[13] = 0.48; a[14] = 1;
+  a[16] = 0.04; a[17] = 0.04; a[18] = 0.04;
+  a[20] = 0.6; a[21] = 0.6; a[22] = 0.6;
+  return a;
 }
 
-test("the lightmap is rewritten only after it proves itself by repeating", async () => {
+test("the lightmap uniform block is rewritten to full light", async () => {
   const client = run(accountEntries());
   await settle();
   const gl = fakeGl();
   const hooked = client.win().__wispcraftFullBrightHook(gl);
   assert.equal(hooked, gl, "the same context comes back");
-  assert.equal(client.fullBright().installed, true, "the four methods were intercepted");
+  assert.equal(client.fullBright().installed, true, "the uniform upload methods were intercepted");
 
-  const ramp = lightmapRamp();
-  const flat = new Uint8Array(1024).fill(9);
-  const upload = (px) => hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
-
-  hooked.bindTexture(3553, "lightmap");
-  upload(ramp);
-  assert.equal(lastUpload(gl)[9], ramp, "one grey ramp is not proof yet");
-  upload(ramp);
-  assert.equal(lastUpload(gl)[9], ramp, "nor two");
-  assert.equal(client.fullBright().hits, 0, "nothing rewritten so far");
-  assert.equal(client.fullBright().missed, 2, "both attempts were counted as misses");
-
-  upload(ramp);
-  const third = lastUpload(gl);
-  assert.equal(third[9].length, 1024, "still a 16x16 RGBA upload");
-  assert.ok([].every.call(third[9], (v) => v === 255), "filled with white");
+  const block = lightmapBlock();
+  /* the client leaves stray values in the std140 padding words (it never writes them) */
+  block[6] = 1258; block[7] = 702; block[19] = 702;
+  const before = Array.from(block);
+  hooked.bufferSubData(hooked.UNIFORM_BUFFER, 0, block);
+  const out = lastSub(gl)[3];
+  assert.notEqual(out, block, "a new array is uploaded, the caller's block is not changed");
+  assert.deepEqual(Array.from(block), before, "the client's own block is left alone");
+  assert.equal(out.length, 23, "still the 23-float LightmapInfo block");
+  assert.equal(out[0], block[0], "SkyFactor keeps its shape");
+  assert.equal(out[1], block[1], "BlockFactor keeps its shape");
+  assert.equal(out[2], block[2], "NightVisionFactor is untouched");
+  assert.equal(out[3], 0, "DarknessScale is cleared");
+  assert.equal(out[4], 0, "BossOverlayWorldDarkeningFactor is cleared");
+  assert.equal(out[5], block[5], "BrightnessFactor keeps the client's gamma value");
+  for (const i of [8, 9, 10, 12, 13, 14]) assert.equal(out[i], 0, "sky/block light tint " + i + " is cleared");
+  for (const i of [16, 17, 18]) assert.equal(out[i], 1, "ambient " + i + " is white");
+  for (const i of [20, 21, 22]) assert.equal(out[i], block[i], "NightVisionColor " + i + " is untouched");
+  assert.equal(out[6], 1258, "padding word 6 is copied through");
+  assert.equal(out[7], 702, "padding word 7 is copied through");
+  assert.equal(out[19], 702, "padding word 19 is copied through");
   assert.equal(client.fullBright().hits, 1, "and counted");
-  assert.equal(client.fullBright().proven, "lightmap", "the texture that proved itself is remembered");
+  assert.equal(client.fullBright().proven, "lightmap", "the block that matched is remembered");
 
-  /* a second 16x16 texture is not the lightmap, ramp or not */
-  hooked.bindTexture(3553, "not-the-lightmap");
-  upload(ramp);
-  assert.equal(lastUpload(gl)[9], ramp, "only the texture that proved itself is rewritten");
-
-  /* once proven, even a flat upload to it is the light changing, so it is whitened too */
-  hooked.bindTexture(3553, "lightmap");
-  upload(flat);
-  assert.notEqual(lastUpload(gl)[9], flat, "later light changes are white too");
-  assert.equal(client.fullBright().hits, 2, "counted");
+  /* every other uniform upload is passed through untouched */
+  const projection = new Float32Array(16).fill(2);
+  hooked.bufferSubData(hooked.UNIFORM_BUFFER, 0, projection);
+  assert.equal(lastSub(gl)[3], projection, "a 16-float projection block is not the lightmap");
+  hooked.bufferSubData(hooked.UNIFORM_BUFFER, 64, block);
+  assert.equal(lastSub(gl)[3], block, "an upload that does not start at byte 0 is not the lightmap");
+  hooked.bufferSubData(hooked.ARRAY_BUFFER, 0, block);
+  assert.equal(lastSub(gl)[3], block, "a vertex buffer upload is not the lightmap");
+  const wide = new Float32Array(24);
+  hooked.bufferSubData(hooked.UNIFORM_BUFFER, 0, wide);
+  assert.equal(lastSub(gl)[3], wide, "a block of another size is left alone");
+  const other = new Uint8Array(92);
+  hooked.bufferSubData(hooked.ARRAY_BUFFER, 0, other);
+  assert.equal(lastSub(gl)[3], other, "a byte buffer on another target is left alone");
 
   client.fullBright().off();
-  upload(ramp);
-  assert.equal(lastUpload(gl)[9], ramp, "switched off, the upload is untouched");
+  hooked.bufferSubData(hooked.UNIFORM_BUFFER, 0, block);
+  assert.equal(lastSub(gl)[3], block, "switched off, the block is untouched");
 });
 
-test("a 16x16 texture that is not a lightmap is left alone even when it arrives first", async () => {
-  /* the case that used to whiten the wrong texture: something else arrives before the lightmap */
+test("bufferData and the sub-range form rewrite the same lightmap block", async () => {
   const client = run(accountEntries());
   await settle();
   const gl = fakeGl();
   const hooked = client.win().__wispcraftFullBrightHook(gl);
-  const upload = (px) => hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
-  const flat = new Uint8Array(1024).fill(9);
-  const coloured = lightmapRamp();
-  for (let i = 0; i < coloured.length; i += 4) coloured[i] = 255 - coloured[i];
+  const block = lightmapBlock();
 
-  hooked.bindTexture(3553, "something-else");
-  upload(flat);
-  assert.equal(lastUpload(gl)[9], flat, "a flat 16x16 texture is not a lightmap");
-  for (let i = 0; i < 4; i++) upload(coloured);
-  assert.equal(lastUpload(gl)[9], coloured, "nor is a coloured one, however often it repeats");
-  assert.equal(client.fullBright().hits, 0, "nothing was rewritten");
-  assert.equal(client.fullBright().proven, null, "and nothing was adopted");
+  hooked.bufferData(hooked.UNIFORM_BUFFER, block, hooked.STATIC_DRAW);
+  const first = lastData(gl);
+  assert.equal(first[1], hooked.UNIFORM_BUFFER, "still a uniform buffer upload");
+  assert.equal(first[3], hooked.STATIC_DRAW, "the usage hint is kept");
+  assert.equal(first[2].length, 23, "the rewritten block");
+  assert.equal(first[2][16], 1, "white ambient");
+  assert.equal(first[2][0], block[0], "SkyFactor keeps its shape");
 
-  /* the real lightmap, arriving afterwards, still proves itself and is rewritten */
-  const ramp = lightmapRamp();
-  hooked.bindTexture(3553, "lightmap");
-  upload(ramp);
-  upload(ramp);
-  upload(ramp);
-  assert.ok([].every.call(lastUpload(gl)[9], (v) => v === 255), "the lightmap is whitened");
-  assert.equal(client.fullBright().proven, "lightmap", "because this is the one that looks like one");
+  /* a bigger buffer with the block as a sub-range (srcOffset/length in floats) */
+  const holder = new Float32Array(40);
+  holder.set(block, 5);
+  hooked.bufferSubData(hooked.UNIFORM_BUFFER, 0, holder, 5, 23);
+  const sub = lastSub(gl);
+  assert.equal(sub[3].length, 23, "only the 23-float range is uploaded");
+  assert.equal(sub[3][16], 1, "white ambient");
+
+  hooked.bufferSubData(hooked.UNIFORM_BUFFER, 0, holder, 5, 10);
+  const part = lastSub(gl);
+  assert.equal(part[3], holder, "a 10-float range is left alone");
+  assert.equal(part[4], 5, "and passed through with its own arguments");
+
+  /* the client really sends the block as raw bytes over its heap (an Int8Array view) */
+  const heap = new ArrayBuffer(256);
+  const raw = new Int8Array(heap, 32, 92);
+  raw.set(new Int8Array(block.buffer, block.byteOffset, 92));
+  hooked.bufferSubData(hooked.UNIFORM_BUFFER, 0, raw);
+  const bytes = lastSub(gl);
+  assert.equal(bytes[3].byteLength, 92, "still a 92-byte block");
+  assert.equal(bytes[3][16], 1, "white ambient from the byte view");
 });
-test("the brightness slider mixes the lightmap between the original and white", async () => {
+
+test("the brightness slider mixes the lightmap between the original and full white", async () => {
   const client = run(accountEntries());
   await settle();
   const gl = fakeGl();
   const hooked = client.win().__wispcraftFullBrightHook(gl);
-  const ramp = lightmapRamp();
-  const upload = (px) => hooked.texSubImage2D(3553, 0, 0, 0, 16, 16, hooked.RGBA, hooked.UNSIGNED_BYTE, px);
-  hooked.bindTexture(3553, "lightmap");
-  upload(ramp);
-  upload(ramp);
-  upload(ramp);
-  assert.equal(client.fullBright().brightness, 100, "default brightness is pure white");
+  const block = lightmapBlock();
+  const send = () => hooked.bufferSubData(hooked.UNIFORM_BUFFER, 0, block);
+  send();
+  assert.equal(client.fullBright().brightness, 100, "default brightness is full white");
+  assert.equal(lastSub(gl)[3][16], 1, "white ambient at 100");
+  assert.equal(lastSub(gl)[3][12], 0, "no sky tint left at 100");
 
   client.fullBright().brightness = 50;
-  upload(ramp);
-  const half = lastUpload(gl)[9];
-  assert.notEqual(half, ramp, "half brightness changes the upload");
-  for (let i = 0; i < ramp.length; i += 4) {
-    assert.equal(half[i], ramp[i] + Math.round((255 - ramp[i]) * 0.5), "halfway to white");
-  }
-  assert.ok(half[0] > ramp[0] && half[0] < 255, "dark pixels are lifted but not flattened");
+  send();
+  const half = lastSub(gl)[3];
+  assert.notEqual(half, block, "half brightness changes the block");
+  assert.ok(Math.abs(half[16] - (block[16] * 0.5 + 0.5)) < 1e-6, "ambient halfway to white");
+  assert.ok(Math.abs(half[12] - block[12] * 0.5) < 1e-6, "sky colour kept at half strength");
+  assert.ok(Math.abs(half[8] - block[8] * 0.5) < 1e-6, "block light kept at half strength");
+  assert.ok(Math.abs(half[3] - block[3] * 0.5) < 1e-6, "darkness scale kept at half strength");
+  assert.equal(half[0], block[0], "the light factors keep their shape");
+  assert.equal(half[5], block[5], "the gamma term keeps its shape");
+  assert.ok(half[16] > block[16] && half[16] < 1, "dark pixels are lifted but not flattened");
 
   client.fullBright().brightness = 0;
-  upload(ramp);
-  assert.equal(lastUpload(gl)[9], ramp, "zero brightness leaves the original lightmap");
+  send();
+  assert.equal(lastSub(gl)[3], block, "zero brightness leaves the original block");
 
   client.fullBright().brightness = 100;
-  upload(ramp);
-  assert.ok([].every.call(lastUpload(gl)[9], (v) => v === 255), "100 is white again");
+  send();
+  assert.equal(lastSub(gl)[3][16], 1, "100 is full white again");
 });
 
 test("full bright off from storage hands the context back untouched", async () => {
@@ -592,6 +611,7 @@ test("full bright off from storage hands the context back untouched", async () =
   const gl = fakeGl();
   assert.equal(client.win().__wispcraftFullBrightHook(gl), gl, "the game's own context");
   assert.equal(client.fullBright().patched, 0, "nothing was intercepted");
+  assert.equal(gl.bufferSubData.name, "bufferSubData", "the context keeps its own methods");
 });
 
 test("both stores refusing writes still counts boots, in a cookie", async () => {
