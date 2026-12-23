@@ -1,44 +1,38 @@
-# Eaglercraft Wispcraft client
+# eaglercraft wispcraft client
 
-Edited by **Lunamix_**.
+an eaglercraft 26.3 client with wispcraft bundled in, that i edited and host on github pages. it has a server picker and a few shortcuts that work right inside the game.
 
-This repository hosts an Eaglercraft 26.3 client with the Wispcraft bundle, a server picker and
-three client-side shortcuts that act on the game itself (hold `C` for 4x zoom, `G` for full bright,
-`R` for toggle sprint). There is no separate client settings panel. The Wispcraft Settings tab on
-`play.html` holds the Wisp relay and Microsoft account controls and the skin upload, preview and
-apply controls on one page.
+- play in the browser: <https://astrobunnystar.github.io/eaglercraft-wispcraft/>
+- download the one-file client: <https://github.com/AstroBunnyStar/eaglercraft-wispcraft/releases/latest/download/eaglercraft.html>
 
-- Live launcher: https://astrobunnystar.github.io/eaglercraft-wispcraft/
-- One-file download: https://github.com/AstroBunnyStar/eaglercraft-wispcraft/releases/latest/download/eaglercraft.html
+## what's in it
 
-## Branches
+- **the client:** eaglercraft 26.3 on `play.html`. if the launcher isn't your thing, that page is the game.
+- **wispcraft settings:** the Wispcraft Settings tab on `play.html` holds the Wisp relay, your microsoft account controls and skin upload, preview and apply, all on one page. there is no separate client settings panel.
+- **in-game shortcuts:** hold `C` for 4x zoom, `G` for full bright, `R` to toggle sprint. these act on the game itself.
+- **server picker:** the launcher can list servers and write the one you pick into `servers.dat`, so a join works without hand-editing an entry.
+- **diagnose page:** `diagnose.html` is a small check page for when a school network or browser gives you grief.
+
+## branches
 
 | branch | shape | published at |
 | --- | --- | --- |
-| `main` | separate files: `index.html` launcher, `play.html` client, `wispcraft.js`, `assets.epk`, `sounds.epk` | GitHub Pages |
+| `main` | separate files: `index.html` launcher, `play.html` client, `wispcraft.js`, `assets.epk`, `sounds.epk` | github pages |
 | `single-file` | one file: `play.html` holds the bundle, both payloads and the launcher | `eaglercraft.html` on the rolling `single-file-client` release |
 
-`PATCHES.md` records every local change to the vendored bundle and client page. `AGENTS.md` records
-the rules for updating both branches.
+`PATCHES.md` records every local change to the vendored bundle and client page. `AGENTS.md` has the rules for updating both branches, including the bit about keeping shared files identical. if you're just here to play, you don't need either.
 
-## Credits
+## credits
 
-**Editor and owner of this client and repository: Lunamix_.**
+**editor and owner of this client and repository: Lunamix_.**
 
-Original work and credits that this client is built on:
+i didn't write eaglercraft or wispcraft. this client is built on other people's work:
 
-- **Eaglercraft / EaglercraftX 1.8** - created by **lax1dude**. Contributors: **ayunami2000**
-  (bug fixes, WebRTC shared worlds and voice chat, touch support, resource packs and other client
-  features) and **cire3** (Gradle plugin and Kotlin DSL work).
-- **Eaglercraft 26.x rewrite (Eaglercraft 26.3, "zeus/master")** - made by **ArchMC**.
-- **Wispcraft** - the client bundle and its settings UI (Wispcraft 1.0.0, `COMMITHASH 404f79c`,
-  from the `DhyeyBG/wispcraft-injector` community fork).
-- **Wisp protocol** - by **MercuryWorkshop** (`MercuryWorkshop/wisp-protocol`), used by Wispcraft
-  to connect to Java Minecraft servers.
+- **Eaglercraft / EaglercraftX 1.8**: created by **lax1dude**. contributors: **ayunami2000** (bug fixes, WebRTC shared worlds and voice chat, touch support, resource packs and other client features) and **cire3** (gradle plugin and kotlin dsl work).
+- **Eaglercraft 26.x rewrite (Eaglercraft 26.3, "zeus/master")**: made by **ArchMC**.
+- **Wispcraft**: the client bundle and its settings ui (Wispcraft 1.0.0, `COMMITHASH 404f79c`, from the `DhyeyBG/wispcraft-injector` community fork).
+- **Wisp protocol**: by **MercuryWorkshop** (`MercuryWorkshop/wisp-protocol`). wispcraft uses it to connect to java minecraft servers.
 
-Minecraft and its resources are copyright Mojang Studios / Mojang AB. This is not an official
-Mojang or Minecraft product.
+minecraft and its resources are copyright Mojang Studios / Mojang AB. this is not an official Mojang or Minecraft product.
 
-All original work stays with the authors named above. Lunamix_'s credit covers editing, maintaining
-and publishing this client and repository; it does not claim the original Eaglercraft, EaglercraftX
-1.8, 26.x rewrite or Wispcraft work.
+all original work stays with the authors above. my credit covers editing, maintaining and publishing this client and repo. it does not claim the original Eaglercraft, EaglercraftX 1.8, 26.x rewrite or Wispcraft work.
