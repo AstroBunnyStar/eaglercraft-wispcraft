@@ -1,10 +1,12 @@
 # Eaglercraft Wispcraft client
 
-Edited by **Lunamix_** (in-game name **th3enforcer**).
+Edited by **Lunamix_** .
 
 This repository hosts an Eaglercraft 26.3 client with the Wispcraft bundle, a server picker and
-small client-side quality-of-life controls (zoom, full bright brightness, toggle sprint, a settings
-panel and keystrokes).
+three client-side shortcuts that act on the game itself (hold `C` for 4x zoom, `G` for full bright,
+`R` for toggle sprint). There is no separate client settings panel. The Wispcraft Settings tab on
+`play.html` holds the Wisp relay and Microsoft account controls and the skin upload, preview and
+apply controls on one page.
 
 - Live launcher: https://astrobunnystar.github.io/eaglercraft-wispcraft/
 - One-file download: https://github.com/AstroBunnyStar/eaglercraft-wispcraft/releases/latest/download/eaglercraft.html

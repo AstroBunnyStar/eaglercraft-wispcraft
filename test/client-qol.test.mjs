@@ -1,13 +1,17 @@
 /**
- * Guards the client-side quality-of-life layer embedded in play.html:
- *   - the defaults and the settings store wispcraft_qol (clamped, rounded, old full bright flag);
- *   - key capture, conflict refusal and Escape cancel;
+ * Guards the client-side shortcuts embedded in play.html after the project's own settings panel was
+ * removed:
+ *   - only zoom (hold C, 4x), full bright (G, default on at 100%) and toggle sprint (R) remain, and
+ *     the three keys are fixed;
+ *   - the defaults and the settings store wispcraft_qol (clamped, rounded, old full bright flag),
+ *     while old key-binding, keystroke and settings-key values are ignored;
+ *   - there is no panel, button, hotkey, keystrokes overlay or render-distance control any more:
+ *     the script creates no element at all, Right Shift does nothing and nothing opens;
  *   - zoom needs pointer lock, grows the canvas scale, scales the mouse delta by 1/scale and
  *     releases on pointer-lock loss;
  *   - full bright toggle writes both stores and drives the page's fullBright state;
  *   - toggle sprint only dispatches the game's own Left Ctrl key while forward is held;
- *   - render distance edits only the renderDistance line of the client's saved gzip settings;
- *   - the join watcher only observes the Wisp CONNECT, and the layer opens no socket of its own.
+ *   - the layer opens no socket and sends no request of its own.
  *
  * The script is extracted from play.html at run time, so this test tracks the real page.
  */
@@ -16,7 +20,6 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import zlib from "node:zlib";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const PLAY = path.join(ROOT, "play.html");
@@ -59,34 +62,16 @@ class El {
     this.style = makeStyle();
     this._listeners = {};
     this._attrs = {};
-    const self = this;
-    this.classList = {
-      _set() { return new Set(String(self.className).split(/\s+/).filter(Boolean)); },
-      add(c) { const s = this._set(); s.add(c); self.className = [...s].join(" "); },
-      remove(c) { const s = this._set(); s.delete(c); self.className = [...s].join(" "); },
-      toggle(c, on) {
-        const s = this._set();
-        const want = on === undefined ? !s.has(c) : !!on;
-        if (want) s.add(c); else s.delete(c);
-        self.className = [...s].join(" ");
-        return want;
-      },
-      contains(c) { return this._set().has(c); },
-    };
   }
-  appendChild(c) { if (c.parent) { const at = c.parent.children.indexOf(c); if (at > -1) c.parent.children.splice(at, 1); } c.parent = this; this.children.push(c); return c; }
-  insertBefore(c, ref) { const at = this.children.indexOf(ref); if (c.parent) { const old = c.parent.children.indexOf(c); if (old > -1) c.parent.children.splice(old, 1); } c.parent = this; if (at < 0) this.children.push(c); else this.children.splice(at, 0, c); return c; }
+  appendChild(c) { c.parent = this; this.children.push(c); return c; }
   setAttribute(k, v) { this._attrs[k] = String(v); if (k === "id") this.id = String(v); }
   getAttribute(k) { return this._attrs[k]; }
   addEventListener(type, fn) { (this._listeners[type] ||= []).push(fn); }
-  click() { for (const fn of this._listeners.click || []) fn({ target: this, preventDefault() {}, stopPropagation() {} }); }
   findAll(pred, out = []) {
     if (pred(this)) out.push(this);
     for (const c of this.children) if (c.findAll) c.findAll(pred, out);
     return out;
   }
-  findByClass(cls) { return this.findAll((e) => String(e.className).split(/\s+/).includes(cls))[0] || null; }
-  findByText(text) { return this.findAll((e) => e.textContent === text)[0] || null; }
 }
 
 class FakeKeyboardEvent {
@@ -106,6 +91,7 @@ function run(entries = [], { pointerLocked = false, fullBright = null, search = 
   const body = new El("body");
   const head = new El("head");
   const root = new El("html");
+  const created = [];
   const canvas = {
     tagName: "CANVAS",
     style: makeStyle(),
@@ -124,18 +110,15 @@ function run(entries = [], { pointerLocked = false, fullBright = null, search = 
     head,
     documentElement: root,
     createElement(tag) {
-      const el = new El(tag);
-      if (el.tagName === "STYLE" || el.tagName === "DIV") {
-        /* give nested trees typed input state where the panel expects it */
-      }
-      return el;
+      created.push(String(tag).toLowerCase());
+      return new El(tag);
     },
     getElementById(id) {
       const hit = body.findAll((e) => e.id === id)[0] || head.findAll((e) => e.id === id)[0];
       return hit || null;
     },
     querySelector(sel) { return /canvas/i.test(sel) ? canvas : null; },
-    querySelectorAll(sel) { return /button/i.test(sel) ? body.findAll((e) => e.tagName === "BUTTON") : []; },
+    querySelectorAll() { return []; },
     contains() { return true; },
     addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
     get pointerLockElement() { return locked; },
@@ -143,7 +126,6 @@ function run(entries = [], { pointerLocked = false, fullBright = null, search = 
     exitPointerLock() { locked = null; },
   };
   const winListeners = {};
-  const sentFrames = [];
   const win = {
     document,
     location: { search, reload() {} },
@@ -153,13 +135,10 @@ function run(entries = [], { pointerLocked = false, fullBright = null, search = 
     cancelAnimationFrame() {},
     KeyboardEvent: FakeKeyboardEvent,
     addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
-    WebSocket: function WebSocket() {},
     wispcraftNote: function () {},
     __wispcraftFullBright: fullBright,
   };
-  win.WebSocket.prototype.send = function (data) { sentFrames.push(data); };
   win.window = win;
-  const timers = [];
   const context = {
     window: win,
     document,
@@ -167,17 +146,12 @@ function run(entries = [], { pointerLocked = false, fullBright = null, search = 
     location: win.location,
     performance: win.performance,
     KeyboardEvent: FakeKeyboardEvent,
-    WebSocket: win.WebSocket,
     console,
     atob: (s) => Buffer.from(String(s), "base64").toString("latin1"),
     btoa: (s) => Buffer.from(String(s), "latin1").toString("base64"),
-    Response,
-    Blob,
-    DecompressionStream,
-    CompressionStream,
     Uint8Array,
     ArrayBuffer,
-    setTimeout(fn, ms) { timers.push(fn); return timers.length; },
+    setTimeout() { return 0; },
     clearTimeout() {},
   };
   vm.createContext(context);
@@ -217,56 +191,46 @@ function run(entries = [], { pointerLocked = false, fullBright = null, search = 
     for (const fn of winListeners.mousemove || []) fn(ev);
     return ev;
   }
-  return {
-    win,
-    document,
-    localStorage,
-    canvas,
-    body,
-    sentFrames,
-    qol: win.__wispcraftQol,
-    key,
-    flushRaf,
-    lock,
-    moveMouse,
-    setNow(v) { now = v; },
-    get locked() { return locked; },
-  };
+  return { win, document, localStorage, canvas, body, created, qol: win.__wispcraftQol, key, flushRaf, lock, moveMouse };
 }
-
-const qolButtons = (client) => client.body.findAll((e) => e.tagName === "BUTTON" && e._attrs["data-action"]);
-const keyButton = (client, action) => client.body.findAll((e) => e.tagName === "BUTTON" && e._attrs["data-action"] === action)[0];
 
 const fullBrightState = () => ({ installed: false, disabled: false, brightness: 100 });
 
-test("defaults are C zoom 4x, G full bright 100%, R toggle sprint, Right Shift settings", () => {
+test("only C zoom 4x, G full bright 100% and R toggle sprint remain, with fixed keys", () => {
   const c = run();
   const s = c.qol.state();
-  assert.equal(s.zoomKey, "KeyC");
+  assert.deepEqual(Object.keys(s).sort(), ["brightness", "fullBright", "sprintLock", "zoomAmount"]);
   assert.equal(s.zoomAmount, 4);
-  assert.equal(s.fullBrightKey, "KeyG");
   assert.equal(s.fullBright, true);
   assert.equal(s.brightness, 100);
-  assert.equal(s.sprintKey, "KeyR");
   assert.equal(s.sprintLock, false);
-  assert.equal(s.keystrokes, false);
-  assert.equal(s.settingsKey, "ShiftRight");
+  assert.deepEqual({ ...c.qol.keys }, { zoom: "KeyC", fullBright: "KeyG", sprint: "KeyR" });
+  assert.equal(c.qol.open, undefined, "no open() for a removed panel");
+  assert.equal(c.qol.close, undefined);
+  assert.equal(c.qol.isOpen, undefined);
+  assert.equal(c.qol.keyLabel, undefined, "no key rebinding");
+  assert.equal(c.qol.readClientSettings, undefined, "no render distance control");
+  assert.equal(c.qol.writeRenderDistance, undefined);
+  assert.equal(c.qol.lastJoin, undefined, "no join watcher");
 });
 
-test("stored settings are clamped and rounded", () => {
+test("stored settings are clamped and rounded, and old key bindings are ignored", () => {
   const c = run([["wispcraft_qol", JSON.stringify({
-    zoomAmount: 99, brightness: 43, fullBright: false, sprintLock: true, keystrokes: true, zoomKey: "KeyZ",
+    zoomAmount: 99, brightness: 43, fullBright: false, sprintLock: true,
+    keystrokes: true, zoomKey: "KeyZ", fullBrightKey: "KeyB", sprintKey: "KeyV", settingsKey: "KeyX",
   })]]);
   const s = c.qol.state();
   assert.equal(s.zoomAmount, 8, "zoom amount clamps to 8");
   assert.equal(s.brightness, 45, "brightness snaps to 5");
   assert.equal(s.fullBright, false);
   assert.equal(s.sprintLock, true);
-  assert.equal(s.keystrokes, true);
-  assert.equal(s.zoomKey, "KeyZ");
+  assert.equal(s.keystrokes, undefined, "the keystrokes overlay is gone");
+  assert.equal(s.settingsKey, undefined, "the panel hotkey is gone");
+  assert.equal(s.zoomKey, undefined, "key bindings are not stored any more");
   assert.equal(c.qol.normalize({ zoomAmount: 0.2, brightness: -5 }).zoomAmount, 1.5);
   assert.equal(c.qol.normalize({ brightness: 400 }).brightness, 100);
   assert.equal(c.qol.normalize({ brightness: "x" }).brightness, 100);
+  assert.equal(c.qol.normalize({ zoomKey: "KeyZ", settingsKey: "KeyX" }).zoomKey, undefined);
 });
 
 test("the old full bright flag still turns full bright off when no new setting exists", () => {
@@ -278,38 +242,41 @@ test("the old full bright flag still turns full bright off when no new setting e
   assert.equal(query.qol.state().fullBright, false, "?fullbright=0 still works");
 });
 
-test("key labels are readable and key capture saves or refuses a conflict", () => {
+test("the script builds no panel, button, keystrokes overlay or style element at boot", () => {
   const c = run();
-  assert.equal(c.qol.keyLabel("KeyC"), "C");
-  assert.equal(c.qol.keyLabel("ShiftRight"), "Right Shift");
-  assert.equal(c.qol.keyLabel("Digit7"), "7");
-  assert.equal(c.qol.keyLabel("F5"), "F5");
-  c.qol.open();
-  keyButton(c, "zoom").click();
-  assert.equal(keyButton(c, "zoom").textContent, "Press a key...");
-  c.key("keydown", "KeyR");
-  assert.equal(c.qol.state().zoomKey, "KeyC", "a key used by another action is refused");
-  assert.match(c.document.getElementById("wispcraft_qol_note").textContent, /already used for toggle sprint/);
+  assert.deepEqual(c.created, [], "nothing is created in the page");
+  assert.equal(c.body.children.length, 0);
+  assert.equal(c.document.getElementById("wispcraft_qol_open"), null);
+  assert.equal(c.document.getElementById("wispcraft_qol_panel"), null);
+  const src = qolScript();
+  for (const gone of [
+    "wispcraft_qol_open", "wispcraft_qol_panel", "wispcraft_qol_keys", "Client settings", "settingsKey",
+    "Right Shift", "keystrokes", "render distance", "readClientSettings", "writeRenderDistance",
+    "wispcraftLastJoin", "requestAnimationFrame(tick)", "pingTarget",
+  ]) {
+    assert.ok(!src.includes(gone), `the removed settings screen left no trace: ${gone}`);
+  }
+  assert.ok(!/createElement\s*\(/.test(src), "the layer creates no DOM element");
+  assert.ok(!/appendChild\s*\(/.test(src), "the layer adds nothing to the page");
+  assert.ok(!/insertAdjacentHTML|innerHTML\s*=/.test(src), "the layer injects no markup");
+});
 
-  keyButton(c, "zoom").click();
-  c.key("keydown", "Escape");
-  assert.equal(c.qol.state().zoomKey, "KeyC", "Esc cancels capture");
-  assert.equal(keyButton(c, "zoom").textContent, "C");
-
-  keyButton(c, "zoom").click();
-  c.key("keydown", "KeyZ");
-  assert.equal(c.qol.state().zoomKey, "KeyZ");
-  assert.equal(keyButton(c, "zoom").textContent, "Z");
-  const stored = JSON.parse(c.localStorage.getItem("wispcraft_qol"));
-  assert.equal(stored.zoomKey, "KeyZ", "the new binding is stored");
-  assert.ok(qolButtons(c).length >= 4);
+test("Right Shift does nothing: no panel opens and the key is left to the game", () => {
+  const c = run();
+  c.lock(true);
+  const down = c.key("keydown", "ShiftRight");
+  const up = c.key("keyup", "ShiftRight");
+  assert.equal(down.stopped, 0, "Right Shift is not consumed");
+  assert.equal(down.prevented, 0);
+  assert.equal(up.stopped, 0);
+  assert.deepEqual(c.created, [], "no panel was built");
+  assert.equal(c.body.children.length, 0, "nothing was added to the page");
+  assert.equal(c.qol.state().fullBright, true, "settings untouched");
+  assert.equal(c.qol.zoomHeld(), false);
 });
 
 test("zoom needs pointer lock, scales the canvas, scales the mouse delta and releases on unlock", () => {
   const c = run();
-  c.qol.open();
-  c.qol.close();
-
   const unlocked = c.key("keydown", "KeyC");
   assert.equal(c.qol.zoomHeld(), false, "no zoom without pointer lock");
   assert.equal(unlocked.stopped, 0, "the key is left for the game");
@@ -318,7 +285,7 @@ test("zoom needs pointer lock, scales the canvas, scales the mouse delta and rel
   c.lock(true);
   const down = c.key("keydown", "KeyC");
   assert.equal(c.qol.zoomHeld(), true);
-  assert.equal(down.stopped, 1, "the bound key is consumed");
+  assert.equal(down.stopped, 1, "the zoom key is consumed");
   c.flushRaf(80);
   const scale = c.qol.currentZoomScale();
   assert.ok(scale > 3.9 && scale <= 4.001, `scale should reach 4, got ${scale}`);
@@ -341,8 +308,6 @@ test("zoom needs pointer lock, scales the canvas, scales the mouse delta and rel
   c.key("keydown", "KeyC");
   c.flushRaf(80);
   assert.ok(c.qol.zoomHeld(), "zoomed again");
-  const idle = c.moveMouse({ movementX: 40, movementY: 0 });
-  assert.ok(idle.movementX < 11, "scaled again while held");
   c.lock(false);
   assert.equal(c.qol.zoomHeld(), false, "pointer lock loss releases the zoom");
   c.flushRaf(80);
@@ -359,7 +324,9 @@ test("full bright toggle updates settings, both stores and the page state", () =
   assert.equal(c.qol.state().fullBright, false);
   assert.equal(fb.disabled, true, "the lightmap hook is told to stand down");
   assert.equal(c.localStorage.getItem("wispcraft_fullbright"), "0");
-  assert.equal(JSON.parse(c.localStorage.getItem("wispcraft_qol")).fullBright, false);
+  const stored = JSON.parse(c.localStorage.getItem("wispcraft_qol"));
+  assert.equal(stored.fullBright, false);
+  assert.equal(stored.settingsKey, undefined, "nothing about the removed panel is stored");
   c.qol.toggleFullBright();
   assert.equal(fb.disabled, false);
   assert.equal(c.localStorage.getItem("wispcraft_fullbright"), "1");
@@ -375,12 +342,19 @@ test("full bright hotkey toggles only while pointer locked and does not leak to 
   const ev = c.key("keydown", "KeyG");
   assert.equal(c.qol.state().fullBright, false);
   assert.equal(ev.stopped, 1, "the client does not also see G");
+  const again = c.key("keydown", "KeyG", { repeat: true });
+  assert.equal(c.qol.state().fullBright, false, "a held G does not toggle twice");
+  assert.equal(again.stopped, 1);
+  c.key("keyup", "KeyG");
+  c.key("keydown", "KeyG");
+  assert.equal(c.qol.state().fullBright, true);
 });
 
 test("toggle sprint holds the client's own Left Ctrl only with forward held and locked", () => {
   const c = run();
   c.lock(true);
-  c.qol.toggleSprint();
+  const r = c.key("keydown", "KeyR");
+  assert.equal(r.stopped, 1, "R is consumed while locked");
   assert.equal(c.qol.state().sprintLock, true);
   assert.equal(c.canvas.events.length, 0, "nothing is sent before moving forward");
   c.key("keydown", "KeyW");
@@ -398,46 +372,13 @@ test("toggle sprint holds the client's own Left Ctrl only with forward held and 
   assert.equal(c.canvas.events[3].type, "keyup", "losing pointer lock releases sprint");
 });
 
-test("render distance rewrites only the renderDistance line of the client's saved settings", async () => {
-  const text = "version:1\nrenderDistance:4\nsimulationDistance:4\ngamma:0.5\n";
-  const b64 = zlib.gzipSync(Buffer.from(text, "utf8")).toString("base64");
-  const c = run([["_eaglercraftX.g", b64]]);
-  const before = await c.qol.readClientSettings();
-  assert.match(before, /^renderDistance:4$/m);
-  const saved = await c.qol.writeRenderDistance(8);
-  assert.equal(saved, 8);
-  const after = await c.qol.readClientSettings();
-  assert.match(after, /^renderDistance:8$/m);
-  assert.match(after, /^simulationDistance:4$/m);
-  assert.match(after, /^gamma:0\.5$/m);
-  assert.equal(c.localStorage.getItem("_eaglercraftX.g"), c.localStorage.getItem("_eaglercraftX.g").replace(/\s/g, ""), "stored as base64 without whitespace");
-});
-
-test("the join watcher reads the Wisp CONNECT target without changing the socket", () => {
-  const c = run();
-  const host = "play.example.org";
-  const frame = new Uint8Array(8 + host.length + 1);
-  frame[0] = 1;           /* wisp CONNECT */
-  frame[5] = 1;           /* tcp */
-  frame[6] = 0xff; frame[7] = 0xfe; /* port 65279 = 0xfeff */
-  for (let i = 0; i < host.length; i++) frame[8 + i] = host.charCodeAt(i);
-  c.win.WebSocket.prototype.send(frame);
-  const join = c.qol.lastJoin();
-  assert.ok(join, "the join target is recorded");
-  assert.equal(join.host, host);
-  assert.equal(join.port, 65279);
-  assert.equal(c.sentFrames.length, 1, "the frame still goes to the socket unchanged");
-  assert.equal(c.sentFrames[0], frame, "the exact frame is passed through");
+test("the layer opens no socket or request, and the script still sits before the payload", () => {
   assert.ok(!/new WebSocket\s*\(/.test(qolScript()), "the layer opens no socket of its own");
   assert.ok(!/\bfetch\s*\(/.test(qolScript()), "the layer sends no request of its own");
-});
-
-test("the QoL script sits before the inline payload and the page exposes the ping helper", () => {
   const qolAt = html.indexOf('<script id="wispcraft-qol">');
   const payloadAt = html.indexOf('id="eag-inline-decoder"');
   assert.ok(qolAt > -1 && payloadAt > -1);
-  assert.ok(qolAt < payloadAt, "the QoL script is placed before the game payload");
-  assert.match(html, /window\.wispcraftPingTarget\s*=/);
+  assert.ok(qolAt < payloadAt, "the shortcuts script is placed before the game payload");
   assert.match(html, /var fullBrightState = \{[^}]*brightness: 100/);
   assert.ok(!/eval\s*\(|new Function\s*\(/.test(qolScript()), "the layer uses no dynamic code");
 });
