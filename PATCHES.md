@@ -2051,3 +2051,94 @@ Credits screen. The only console output at error level is the same set the publi
 event, and - after opening Singleplayer - the integrated-server worker's failed `assets.epk`
 download); the published unpatched build logs the same lines in this browser, so they predate this
 change. Not measured: a full singleplayer world load on the patched payload, and other languages.
+
+## QoL settings screen removed, UI tidy, account and skin on one page (2026-12-23)
+
+Removed (this supersedes the "Client-side quality-of-life controls" section where it differs):
+
+- The page's own "Client settings" button (bottom-right on the title screen), its panel, the Right
+  Shift hotkey, key rebinding/capture, the keystrokes HUD, render-distance buttons, FPS/ping lines
+  and notes are gone from the `<script id="wispcraft-qol">` block in `play.html`.
+- Keys that remain (fixed, only while the game holds pointer lock): hold `C` = 4x zoom, `G` =
+  full bright on/off (default on, 100%), `R` = toggle sprint (off). Stored `wispcraft_qol` values
+  for `zoomAmount`, `brightness`, `fullBright` and `sprintLock` are still read and clamped; old
+  key-binding, keystrokes and settings-key values are ignored. Full bright still honours
+  `wispcraft_fullbright` and `?fullbright=0`.
+- `test/client-qol.test.mjs` now asserts the old panel/button/hotkey/keystrokes/render-distance
+  code is gone (the script creates no DOM element at all; Right Shift does nothing) and that the
+  three keys behave as before.
+
+Tidy fixes (no redesign):
+
+- Launcher (`index.html`): the hint no longer prints the developer text `?device= to change` or
+  `index.html?servers=1 to change`; it shows `Choose a server - the relay is the one in Wisp
+  Settings. (computer · 16 GB RAM)` and `Opening <host>…`. `html, body` no longer lock the page to
+  one screen (`height:100%;overflow:hidden` removed; the body has `min-height:100vh`), and at
+  560 px and below the footer hint gets its own line above the two buttons.
+- Wispcraft panel (`wispcraft.js`, bundle patches 30-32 in `tools/patch-wispcraft.mjs`): the About
+  tab shows `java://` and `wss://` as inline code chips instead of read-only input boxes inside the
+  sentence, the two sentences read normally and `etc..` is `etc.`; the device code on the sign-in
+  line is a compact inline field and `#account_status` wraps; "An error occured" is now "An error
+  occurred"; at 700 px and below the dialog uses `calc(100vw - 16px)` x `calc(100vh - 16px)`, the
+  action buttons take the column width and the two columns stack.
+- `play.html` overlays: the diagnostic boot line moved from bottom-left (where it covered the
+  title screen credits) to top-right on wide screens (free on the title and Edit Profile screens)
+  and top-left on phones (clear of the panel's close button); it auto-hides after 20 s while
+  `window.__wispcraftBoot` keeps the text. The Java-server note uses the same dark-green monospace
+  palette as the relay status line.
+
+Merged account + skin page: no separate skin page or account management page existed in this
+repository (checked the working tree, all branches, the full git history and the live site:
+`skin.html`, `skins.html`, `account.html`, `account-management.html` all 404; the only skin editor
+was the client's compiled Edit Profile screen). The Wispcraft **Settings** tab is now one page with
+two columns: Wisp Server and Microsoft Accounts on the left (sign-in flow unchanged: same
+device-code sentence, `#auth_code`, `#mslink`, Add/Renew/Remove buttons and account store), and a
+**Skin** column on the right with a PNG upload (64x64, or legacy 64x32 completed by the client's
+own converter), a front-view preview, Classic/Slim model, Apply skin and Reset to default.
+Applying writes the client's own profile blob (`_eaglercraftX.p`, the same layout as the
+account-skin seed: one skins entry, 16,384 A,R,G,B bytes, model 0/1, presetSkin -1, customSkin 0)
+and reloads once (the existing reload budget guards it; while a sign-in code is on screen the panel
+saves the skin and asks for a page reload). Reset writes the default profile blob. The bundle calls
+`window.__wispcraftSkinUI` from the page, and `window.wispcraftSkin` holds the read/write/reset
+tools. No dead link to any old skin page exists (none did); the compiled in-game Edit Profile
+screen stays as it was (it also edits the username).
+
+Measured in a headful Chrome 159 window at 1280x860 (viewport 1266x723) and phone emulation
+390x844 / 360x640, served from this tree:
+
+- Launcher `index.html?servers=1`: hint text as above; at 360x640 the body is 774 px tall against
+  a 640 px viewport with overflow visible (the page scrolls) and no horizontal overflow
+  (scrollWidth 360); at 390 px the footer hint gets its own line above the buttons.
+- `play.html`: no `#wispcraft_qol_open`, `#wispcraft_qol_panel` or "Client settings" anywhere;
+  `window.__wispcraftQol.keys` = C/G/R and state `{zoomAmount:4, fullBright:true, brightness:100,
+  sprintLock:false}`. Wispcraft panel desktop: two columns; phone 390x844: panel 375x829,
+  single-column `.cols` 342 px, "Add an account" button 342 px wide (one line), Apply/Reset 209 px
+  each, scrollWidth 390 (no horizontal overflow).
+- Skin column: uploading a 64x64 PNG set status `skin64.png loaded. Press Apply skin to use it.`,
+  enabled Apply and drew 354 distinct colours in the preview; Apply wrote `_eaglercraftX.p`
+  (22,112 chars, with skin data); with the sign-in code out of the way the status went
+  `Skin applied. Reloading the page…` and the page reloaded (boot line `wispcraft boot 6 ·
+  previous boot 63s ago · last self-reload: skin`; the panel then read the skin back with status
+  `Showing the skin saved in this browser.`). After the boot-line move, a reloaded page showed
+  `wispcraft boot 10 · previous boot 10s ago · last self-reload: none` at left 801 / right 1258 in
+  a 1266 px viewport, top 8 (8 px from the right edge), and the element was gone later once the
+  main thread was idle; `window.__wispcraftBoot` kept the text. While a code was on screen the panel
+  said `Skin applied. Reload the page to see it.` and kept the saved skin. Reset wrote the
+  default 208-char blob (`Default skin saved. Reload the page to see it.`) and the skin was gone
+  after the next load. A 40x40 PNG was refused (`That image is 40×40. A skin must be a 64×64 PNG
+  (or a legacy 64×32 PNG).`) with Apply disabled; `legacy64x32.png` loaded with
+  `(legacy 64×32 skin completed)`.
+- In-game: title, Options, Mods, Credits (still shows `Edited by Lunamix_ (th3enforcer)`) and the
+  Multiplayer caution screen opened at desktop; no QoL button over the title credits. The
+  Wispcraft About tab shows the inline `java://`/`wss://` chips and the editor credit. The console
+  log for the session held only lines already seen from the client: wireframe pipeline/shader
+  warnings, the `minecraft:music.menu` empty sound event, the local favicon 404, and two
+  `Failed to save options.txt` warnings while a world start and a menu click overlapped.
+- Tests: `node --test` 259 pass / 0 fail (was 247; `test/client-qol.test.mjs` rewritten, new
+  `test/account-skin-page.test.mjs`), and all pre-push checks exit 0.
+
+Not done: no live in-game zoom with a real pointer lock (unit tests cover it), no live join on a
+server, no phone-width run of the compiled canvas menus (mouse/touch input sent to the 390x844
+canvas did not register; those screens are untouched compiled client code; the title screen and
+all HTML overlays were checked at phone width), and no live Mojang sign-in (the relay times out
+for login.microsoftonline.com in this environment, as before).

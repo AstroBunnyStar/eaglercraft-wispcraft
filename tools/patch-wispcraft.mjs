@@ -42,6 +42,13 @@
  *      shim can apply the account list once its IndexedDB copy has been read back.
  *  29. Editor credit - the About tab names Lunamix_ (th3enforcer) as the editor of this client, on
  *      top of the existing Wispcraft credits.
+ *  30. About tab text - java:// and wss:// are inline code chips again instead of input boxes in the
+ *      middle of the sentence, and the two sentences read normally.
+ *  31. Sign-in line - the device code is a compact inline field and the account status wraps instead
+ *      of overflowing its column; "occurred" is spelt right in the panel messages.
+ *  32. Account and skin on one page - the Settings tab is two columns (Wisp Server and Microsoft
+ *      Accounts on the left, Skin on the right: upload, preview, Classic/Slim, Apply, Reset), one
+ *      column on narrow screens; it calls `window.__wispcraftSkinUI` from the page to wire it up.
  * 7 before 4/5/6 because it rewrites the line patch 3 leaves behind; the numbers otherwise follow
  * the order they were added to the launcher, not the order they run.
  *
@@ -1753,10 +1760,10 @@ if (js.includes(AUTH_ROTATE_NEW)) {
 const UI_SETTINGS_OLD = "}catch(A){D.innerText=`An error occured: ${new String(A).toString()}`}";
 const UI_SETTINGS_NEW =
   '}catch(__e){try{window.wispcraft.__relayFault(__e)?await window.wispcraft.repairRelay(true):0}catch(_){}' +
-  'D.innerText="An error occured: "+window.wispcraft.describeError(__e)}';
+  'D.innerText="An error occurred: "+window.wispcraft.describeError(__e)}';
 const UI_ACCOUNT_OLD = "catch(A){G.innerHTML=`An error occured: <code>${new String(A).toString()}</code>`,w.disabled=!1}";
 const UI_ACCOUNT_NEW =
-  'catch(__e){G.innerHTML="An error occured: <code>"+window.wispcraft.describeError(__e)+"</code>",w.disabled=!1}';
+  'catch(__e){G.innerHTML="An error occurred: <code>"+window.wispcraft.describeError(__e)+"</code>",w.disabled=!1}';
 
 if ((js.includes(UI_SETTINGS_NEW) || js.includes("E.value=window.wispcraft.wispUrl")) && js.includes(UI_ACCOUNT_NEW)) {
   lines.push("[ok]   a relay failure reaches the panels as a sentence, not as the Rust error");
@@ -1780,7 +1787,7 @@ const SAVE_BODY_NEW =
   "try{var __u=E.value,__r=await window.wispcraft.switchRelay(__u);" +
   'if(!__r||!__r.ok)throw new Error((__r&&__r.why)||"the relay did not come up");' +
   'D.innerText="Wisp server set successfully!"}' +
-  'catch(__e){E.value=window.wispcraft.wispUrl,D.innerText="An error occured: "+window.wispcraft.describeError(__e)}' +
+  'catch(__e){E.value=window.wispcraft.wispUrl,D.innerText="An error occurred: "+window.wispcraft.describeError(__e)}' +
   SAVE_TAIL;
 function rewriteSaveHandler(src) {
   const at = src.indexOf(SAVE_HEAD);
@@ -1912,6 +1919,246 @@ if (js.includes(ABOUT_NEW)) {
   js = js.split(ABOUT_OLD).join(ABOUT_NEW);
   changed++;
   lines.push("[fix]  the About tab credits the editor");
+}
+
+// ---------------------------------------------------------------- patch 30: About tab reads as text
+/* The About tab put java:// and wss:// in readonly text inputs, which render as tall boxes inside the
+   sentence, and the sentence was missing a word. They are inline code chips now and the sentences
+   read normally; the Wispcraft paragraph and the editor credit above it stay as they are. */
+const ABOUT_TIDY_PAIRS = [
+  [
+    'To connect to Java Minecraft server begin the server address with <input class="input value" type="text" readonly value="java://">  if you would like to connect to an Eaglercraft server continue starting the address with <input class="input value" type="text" readonly value="wss://">.</p>',
+    'To connect to a Java Minecraft server, begin the server address with <code class="value">java://</code>. To connect to an Eaglercraft server, begin the address with <code class="value">wss://</code>.</p>',
+  ],
+  [
+    '            .value {\\n              width: 3.5em;\\n              padding: 4px 2px;\\n              margin: -4px 0;\\n              text-align:center;\\n            }',
+    '            code.value {\\n              font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\\n              font-size: 13px;\\n              color: #cdd6f4;\\n              background-color: #0b1426;\\n              border: 1px solid #1E293B;\\n              border-radius: 4px;\\n              padding: 1px 6px;\\n              white-space: nowrap;\\n            }',
+  ],
+  ['chat logs, map data, etc..</li>', 'chat logs, map data, etc.</li>'],
+  ['taking action on your account.  </li>', 'taking action on your account.</li>'],
+];
+if (ABOUT_TIDY_PAIRS.every(([, next]) => js.includes(next))) {
+  lines.push("[ok]   the About tab reads as text, with java:// and wss:// as inline code");
+} else if (!ABOUT_TIDY_PAIRS.every(([old]) => js.includes(old))) {
+  fatal = "About tab patch: the Wispcraft paragraph was not in the expected shape";
+} else {
+  for (const [old, next] of ABOUT_TIDY_PAIRS) js = js.split(old).join(next);
+  changed++;
+  lines.push("[fix]  the About tab reads as text, with java:// and wss:// as inline code");
+}
+
+// ---------------------------------------------------------------- patch 31: sign-in line and spelling
+/* The device code sat in an inline text input with an inline width, which broke the sign-in sentence
+   on phone widths; the account status now wraps and the code is a compact inline field. Panel
+   messages spell "occurred" the ordinary way. */
+const AUTH_PAIRS = [
+  [
+    '<input id="auth_code" class="input" style="width:8em;text-align:center;" type="text" readonly value="${A.code}" />',
+    '<input id="auth_code" class="input inline-code" type="text" readonly value="${A.code}" />',
+  ],
+  [
+    '            .settings-ui #save_status {',
+    '            .settings-ui #account_status {\\n' +
+      '                line-height: 1.6;\\n' +
+      '                overflow-wrap: anywhere;\\n' +
+      '            }\\n\\n' +
+      '            .settings-ui #auth_code.inline-code {\\n' +
+      '                font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\\n' +
+      '                width: 8em;\\n' +
+      '                padding: 2px 6px;\\n' +
+      '                vertical-align: middle;\\n' +
+      '            }\\n\\n' +
+      '            .settings-ui #save_status {',
+  ],
+];
+if (AUTH_PAIRS.every(([, next]) => js.includes(next))) {
+  lines.push("[ok]   the sign-in line wraps and its code is an inline field");
+} else if (!AUTH_PAIRS.every(([old]) => js.includes(old))) {
+  fatal = "sign-in line patch: the account status markup was not in the expected shape";
+} else {
+  for (const [old, next] of AUTH_PAIRS) js = js.split(old).join(next);
+  changed++;
+  lines.push("[fix]  the sign-in line wraps and its code is an inline field");
+}
+if (js.includes("An error occured:")) {
+  js = js.split("An error occured:").join("An error occurred:");
+  changed++;
+  lines.push("[fix]  the panel messages say occurred");
+} else {
+  lines.push("[ok]   the panel messages say occurred");
+}
+
+// ---------------------------------------------------------------- patch 32: account and skin on one page
+/* One page does the account and the skin work: the Settings tab becomes two columns, with Wisp Server
+   and Microsoft Accounts unchanged on the left and a Skin column on the right (upload a 64x64 or
+   legacy 64x32 PNG, front-view preview, Classic/Slim model, Apply skin, Reset to default). On narrow
+   screens the columns stack and the action buttons take the column width. The wiring lives in the
+   page (`window.__wispcraftSkinUI`): it writes the profile blob and reloads, the same blob the
+   account-skin seed uses. The anchors are required: without them the merged page would be missing. */
+const PAGE_SETTINGS_OLD =
+  '<div class="content shown" id="settings">\\n                <div class="setting">\\n                    <p>Wisp Server</p>';
+const PAGE_SETTINGS_NEW =
+  '<div class="content shown" id="settings">\\n                <div class="cols">\\n                <div class="col">\\n                <div class="setting">\\n                    <p>Wisp Server</p>';
+const PAGE_TAIL_OLD =
+  '<button class="button" id="removebutton" disabled>Remove account</button>\\n                    </div>\\n                </div>\\n            </div>\\n\\n            <div class="content hidden" id="about">';
+const SKIN_HTML_LINES = [
+  '                    <p>Skin</p>',
+  '                    <p class="skin-note">Upload a PNG skin (64&times;64, or a legacy 64&times;32 one), check the preview and apply it. The skin is stored in this browser and used by the game.</p>',
+  '                    <div class="skin-row">',
+  '                        <div class="skin-preview-wrap"><canvas id="skin_preview" width="160" height="260" aria-label="Skin preview"></canvas></div>',
+  '                        <div class="skin-controls">',
+  '                            <input class="skin-file" id="skin_file" type="file" accept="image/png" />',
+  '                            <label class="skin-upload" for="skin_file">Upload skin (.png)</label>',
+  '                            <label class="skin-label" for="skin_model">Model</label>',
+  '                            <select class="select" id="skin_model"><option value="0">Classic</option><option value="1">Slim</option></select>',
+  '                            <div class="action">',
+  '                                <button class="button" id="skin_apply" type="button" disabled>Apply skin</button>',
+  '                                <button class="button secondary" id="skin_reset" type="button" disabled>Reset to default</button>',
+  '                            </div>',
+  '                        </div>',
+  '                    </div>',
+  '                    <p id="skin_status" class="skin-status"></p>',
+].join("\\n");
+const PAGE_TAIL_NEW =
+  '<button class="button" id="removebutton" disabled>Remove account</button>\\n' +
+  '                    </div>\\n                </div>\\n                </div>\\n' +
+  '                <div class="col">\\n                <div class="setting" id="skin_panel">\\n' +
+  SKIN_HTML_LINES + '\\n' +
+  '                </div>\\n                </div>\\n                </div>\\n' +
+  '            </div>\\n\\n            <div class="content hidden" id="about">';
+const PAGE_CSS_OLD =
+  '            .settings-ui .setting {\\n                display: flex;\\n                flex-direction: column;\\n                gap: 0.5rem;\\n            }';
+const PAGE_CSS_LINES = [
+  '            .cols {',
+  '                display: grid;',
+  '                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);',
+  '                gap: 1.25rem;',
+  '                align-items: start;',
+  '            }',
+  '            .col {',
+  '                min-width: 0;',
+  '                display: flex;',
+  '                flex-direction: column;',
+  '                gap: 0.5rem;',
+  '            }',
+  '            .settings-ui .skin-note {',
+  '                font-size: 13px;',
+  '                color: #cbd5e1;',
+  '                line-height: 1.45;',
+  '            }',
+  '            .skin-row {',
+  '                display: flex;',
+  '                gap: 1rem;',
+  '                align-items: flex-start;',
+  '            }',
+  '            .skin-preview-wrap {',
+  '                flex: 0 0 auto;',
+  '                background-color: #0b1426;',
+  '                border: 1px solid #1E293B;',
+  '                border-radius: 6px;',
+  '                padding: 4px;',
+  '                line-height: 0;',
+  '            }',
+  '            .skin-preview-wrap canvas {',
+  '                display: block;',
+  '                width: 108px;',
+  '                height: 175px;',
+  '                image-rendering: pixelated;',
+  '            }',
+  '            .skin-controls {',
+  '                display: flex;',
+  '                flex-direction: column;',
+  '                gap: 0.5rem;',
+  '                flex: 1 1 auto;',
+  '                min-width: 0;',
+  '            }',
+  '            .skin-file {',
+  '                position: absolute;',
+  '                width: 1px;',
+  '                height: 1px;',
+  '                opacity: 0;',
+  '                pointer-events: none;',
+  '            }',
+  '            .settings-ui .skin-upload {',
+  '                display: block;',
+  '                text-align: center;',
+  '                background-color: #3C82F6;',
+  '                color: #0F172A;',
+  '                border: 1px solid #1E293B;',
+  '                border-radius: 6px;',
+  '                padding: 8px 12px;',
+  '                font-size: 14px;',
+  '                font-weight: 500;',
+  '                cursor: pointer;',
+  '            }',
+  '            .settings-ui .skin-upload:hover {',
+  '                opacity: 0.9;',
+  '            }',
+  '            .skin-file:focus-visible + .skin-upload {',
+  '                outline: 2px solid #3C82F6;',
+  '                outline-offset: 2px;',
+  '            }',
+  '            .settings-ui .skin-label {',
+  '                font-size: 13px;',
+  '                color: #cdd6f4;',
+  '            }',
+  '            .settings-ui #skin_panel .action {',
+  '                flex-wrap: wrap;',
+  '            }',
+  '            .settings-ui .action .button.secondary {',
+  '                background-color: transparent;',
+  '                color: #cbd5e1;',
+  '                border-color: #334155;',
+  '            }',
+  '            .settings-ui .action .button:disabled {',
+  '                opacity: 0.5;',
+  '                cursor: not-allowed;',
+  '            }',
+  '            .skin-status {',
+  '                font-size: 13px;',
+  '                color: #cdd6f4;',
+  '                min-height: 1.2em;',
+  '                overflow-wrap: anywhere;',
+  '            }',
+  '            .skin-status.warn {',
+  '                color: #fca5a5;',
+  '            }',
+  '            @media (max-width: 700px) {',
+  '                .settings-ui {',
+  '                    width: calc(100vw - 16px);',
+  '                    height: calc(100vh - 16px);',
+  '                }',
+  '                .cols {',
+  '                    grid-template-columns: 1fr;',
+  '                }',
+  '                .settings-ui .action {',
+  '                    flex-wrap: wrap;',
+  '                }',
+  '                .settings-ui .content .action .button {',
+  '                    flex: 1 1 100%;',
+  '                }',
+  '            }',
+];
+const PAGE_CSS_NEW = PAGE_CSS_OLD + "\\n" + PAGE_CSS_LINES.join("\\n");
+const SKIN_HOOK_OLD = 'localStorage.seen_about||(Q.click(),localStorage.seen_about=1)}';
+const SKIN_HOOK_NEW =
+  'localStorage.seen_about||(Q.click(),localStorage.seen_about=1),window.__wispcraftSkinUI&&window.__wispcraftSkinUI()}';
+if (js.includes('id="skin_panel"') && js.includes(SKIN_HOOK_NEW)) {
+  lines.push("[ok]   the Settings tab holds the account and the skin on one page");
+} else if (
+  js.includes(PAGE_SETTINGS_OLD) &&
+  js.includes(PAGE_TAIL_OLD) &&
+  js.includes(PAGE_CSS_OLD) &&
+  js.includes(SKIN_HOOK_OLD)
+) {
+  js = js.split(PAGE_CSS_OLD).join(PAGE_CSS_NEW);
+  js = js.split(PAGE_SETTINGS_OLD).join(PAGE_SETTINGS_NEW);
+  js = js.split(PAGE_TAIL_OLD).join(PAGE_TAIL_NEW);
+  js = js.split(SKIN_HOOK_OLD).join(SKIN_HOOK_NEW);
+  changed++;
+  lines.push("[fix]  the Settings tab holds the account and the skin on one page");
+} else {
+  fatal = "account and skin page patch: the Settings tab markup was not in the expected shape";
 }
 
 // ---------------------------------------------------------------- validate before writing

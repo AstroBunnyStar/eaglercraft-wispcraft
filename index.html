@@ -295,16 +295,16 @@
 /* </device-profile> */
 </script>
 <style>
-  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  html,body{margin:0;background:#000}
   body{
     color:#9fb596;
     font-family:ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, monospace;
     display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;
-    text-align:center;padding:0 18px;
+    text-align:center;box-sizing:border-box;min-height:100vh;min-height:100dvh;padding:14px 18px;
   }
   .title{font-size:.95rem;letter-spacing:.18em;text-transform:uppercase;color:#7fe04a;text-shadow:2px 2px 0 #000}
   .credit{font-size:.7rem;letter-spacing:.06em;color:#8fa088;text-shadow:1px 1px 0 #000;margin-top:-4px}
-  .hint{font-size:.76rem;min-height:1.2em;color:#6d7f66}
+  .hint{font-size:.76rem;min-height:1.2em;color:#6d7f66;overflow-wrap:anywhere}
   a{color:#7fe04a}
   /* server directory: only on screen when the launcher is held (?servers=1) */
   /* <picker-style> */
@@ -338,6 +338,8 @@
   .foot .say{min-height:1em;flex:1;text-align:left}
   .foot .offline{color:#7fe04a;font-size:.7rem;white-space:nowrap;text-decoration:none}
   .foot .offline:hover{text-decoration:underline}
+  /* a phone gives the hint its own line above the two buttons instead of squeezing it into a column */
+  @media (max-width:560px){ .foot{flex-wrap:wrap;justify-content:flex-start} .foot .say{flex:1 1 100%} }
   /* </picker-style> */
 </style>
 </head>
@@ -1996,13 +1998,13 @@ window.WispRelays = (function () {
   afterStorage(function () {
   if (hold && showPicker()) {
     say("Choose a server - the relay is the one in Wisp Settings." +
-      (window.WispDevice ? " (" + window.WispDevice.text + ", ?device= to change)" : ""));
+      (window.WispDevice ? " (" + window.WispDevice.text + ")" : ""));
   }
   stop = setTimeout(go, 9000);
   /* Said before go(), which now starts at once: the launch test and the picked server's test are
      the wait, so the line that explains the wait has to be up first. With ?servers=1 nothing is
      tested until a pick, so the choose-a-server line above stays instead of being overwritten. */
-  if (!hold) say(pinned() ? "Opening " + pinned() + " \u2014 index.html?servers=1 to change"
+  if (!hold) say(pinned() ? "Opening " + pinned() + "\u2026"
     : "Checking the Wisp relay\u2026");
   go();
   });

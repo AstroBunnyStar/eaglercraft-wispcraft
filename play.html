@@ -500,7 +500,7 @@
   }
   function reloadLabel(reason) {
     if (!reason) return "none";
-    if (reason === "wispcraft_skin_reloaded") return "skin";
+    if (reason === "wispcraft_skin_reloaded" || reason === "wispcraft_skin_applied") return "skin";
     if (reason === "wispcraft_namefixed") return "name";
     if (reason === "eaglercraft_autologin_reloaded") return "sign-in";
     return reason;
@@ -557,10 +557,17 @@
         var d = document.createElement("div");
         d.id = "wispcraft_boot";
         d.textContent = line;
-        d.style.cssText = "position:fixed;left:6px;bottom:6px;z-index:2147483647;" +
-          "font:11px/1.4 monospace;color:rgba(255,255,255,.72);background:rgba(0,0,0,.45);" +
-          "padding:2px 6px;border-radius:4px;pointer-events:none;user-select:none";
+        /* top-right on a wide screen (clear of the title credits and the editor's Import/Export link);
+           top-left on a phone, where the Wispcraft panel's close button is at the top-right */
+        var side = (window.innerWidth && window.innerWidth < 700) ? "left:8px;top:8px;" : "right:8px;top:8px;";
+        d.style.cssText = "position:fixed;" + side + "z-index:2147483647;max-width:calc(100vw - 16px);" +
+          "box-sizing:border-box;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
+          "color:#cfe3c6;background:rgba(8,12,8,.9);border:1px solid #33501f;padding:4px 8px;" +
+          "border-radius:4px;pointer-events:none;user-select:none";
         document.body.appendChild(d);
+        /* a diagnostic line, not a permanent label: it fades out of the way after a few seconds
+           (window.__wispcraftBoot keeps the text for a report) */
+        setTimeout(function () { try { if (d.parentNode) d.parentNode.removeChild(d); } catch (e) {} }, 20000);
       } catch (e) {}
     }
     if (document.body) put();
@@ -936,6 +943,245 @@
     wrapped.__wispcraftName = name;
     Storage.prototype.setItem = wrapped;
   }
+  /* One page for the account and the skin: the Wispcraft settings dialog asks this object to write
+     a custom skin into the client's own profile blob (_eaglercraftX.p) and to read back the skin
+     stored there for the Skin column's preview. The blob layout is the one profileBlob() writes
+     for the account's own skin: a skins list with one compound (name, 16,384 A,R,G,B bytes, model
+     0 classic / 1 slim), presetSkin -1 and customSkin 0. Seeding at boot leaves a profile that
+     already carries a skin alone, so an applied skin survives the next start and the account's
+     own skin is never laid over it. */
+  var SKIN_UI_RELOAD = "wispcraft_skin_applied";
+  function profileSkinName() {
+    var name = "";
+    try { name = atob(String(localStorage.getItem("_eaglercraftX.username") || "")); } catch (e) { name = ""; }
+    if (!name || /^Guest_/.test(name)) {
+      var acc = lastAccount();
+      name = (acc && acc.username) || "";
+    }
+    if (!name) {
+      var raw = "";
+      try { raw = atob(String(localStorage.getItem("_eaglercraftX.p") || "")); } catch (e) { raw = ""; }
+      var at = raw.indexOf("\u0008\u0000\u0008username");
+      if (at > -1) {
+        var n = (raw.charCodeAt(at + 11) << 8) | raw.charCodeAt(at + 12);
+        name = raw.substr(at + 13, n);
+      }
+    }
+    return name || "Player";
+  }
+  /* a 64x64 RGBA buffer from either an uploaded 64x64 skin or a legacy 64x32 one the client's own
+     converter completes; null for anything else */
+  function skinRgba(rgba) {
+    if (!rgba) return null;
+    if (rgba.length === 64 * 64 * 4) return rgba;
+    if (rgba.length === 64 * 32 * 4) return legacyPixels(rgba);
+    return null;
+  }
+  function profileSkin() {
+    var raw = "";
+    try { raw = atob(String(localStorage.getItem("_eaglercraftX.p") || "")); } catch (e) { return null; }
+    if (!raw || raw.indexOf("\u0009\u0000\u0005skins") < 0) return null;
+    var at = raw.indexOf("\u0007\u0000\u0004data");
+    if (at < 0) return null;
+    var len = (raw.charCodeAt(at + 7) << 24) | (raw.charCodeAt(at + 8) << 16) | (raw.charCodeAt(at + 9) << 8) | raw.charCodeAt(at + 10);
+    if (len !== 64 * 64 * 4) return null;
+    var data = raw.substr(at + 11, len), rgba = new Uint8ClampedArray(len);
+    for (var i = 0; i < len; i += 4) {
+      rgba[i] = data.charCodeAt(i + 1); rgba[i + 1] = data.charCodeAt(i + 2);
+      rgba[i + 2] = data.charCodeAt(i + 3); rgba[i + 3] = data.charCodeAt(i);
+    }
+    var mAt = raw.indexOf("\u0001\u0000\u0005model");
+    return { rgba: rgba, model: mAt > -1 && raw.charCodeAt(mAt + 8) ? 1 : 0 };
+  }
+  function writeProfileSkin(rgba, model) {
+    var px = skinRgba(rgba);
+    if (!px) return false;
+    var data = "", buf = [];
+    for (var i = 0; i < px.length; i += 4) {
+      buf.push(px[i + 3], px[i], px[i + 1], px[i + 2]);
+      if (buf.length === 4096) { data += String.fromCharCode.apply(null, buf); buf = []; }
+    }
+    if (buf.length) data += String.fromCharCode.apply(null, buf);
+    var name = profileSkinName();
+    try {
+      localStorage.setItem("_eaglercraftX.p", profileBlob(name, { name: name, model: model ? 1 : 0, data: data }));
+      return true;
+    } catch (e) { return false; }
+  }
+  function resetProfileSkin() {
+    try {
+      localStorage.setItem("_eaglercraftX.p", profileBlob(profileSkinName(), null));
+      return true;
+    } catch (e) { return false; }
+  }
+  function reloadForSkin() {
+    try { return !!safeReload(SKIN_UI_RELOAD); } catch (e) { return false; }
+  }
+  window.wispcraftSkin = {
+    playerName: profileSkinName,
+    current: profileSkin,
+    normalize: skinRgba,
+    write: writeProfileSkin,
+    reset: resetProfileSkin,
+    /* apply writes the skin, then reloads the way the account-skin seed does. When a reload cannot
+       be recorded (a sign-in code is on screen, or this browser refuses storage) the skin is still
+       saved and the panel tells the player to reload the page. */
+    apply: function (rgba, model) {
+      if (!writeProfileSkin(rgba, model)) return { ok: false, reloading: false };
+      return { ok: true, reloading: reloadForSkin() };
+    },
+    resetAndReload: function () {
+      if (!resetProfileSkin()) return { ok: false, reloading: false };
+      return { ok: true, reloading: reloadForSkin() };
+    }
+  };
+
+  /* The Skin column of the Wispcraft settings dialog: upload a PNG, see a front-view preview made
+     from the pixels, pick classic or slim, apply it to the profile or go back to the default. */
+  function drawSkinPreview(canvas, rgba, model) {
+    if (!canvas || typeof canvas.getContext !== "function") return;
+    var ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    var W = canvas.width, H = canvas.height, cell = 8;
+    ctx.clearRect(0, 0, W, H);
+    for (var y = 0; y < H; y += cell) for (var x = 0; x < W; x += cell) {
+      ctx.fillStyle = ((x / cell + y / cell) % 2) ? "#0a1222" : "#0d182c";
+      ctx.fillRect(x, y, cell, cell);
+    }
+    if (!rgba) return;
+    var src = document.createElement("canvas");
+    src.width = 64; src.height = 64;
+    var sctx = src.getContext("2d");
+    if (!sctx) return;
+    var img = sctx.createImageData(64, 64);
+    for (var i = 0; i < img.data.length; i++) img.data[i] = rgba[i];
+    sctx.putImageData(img, 0, 0);
+    function part(sx, sy, sw, sh, dx, dy) {
+      ctx.drawImage(src, sx, sy, sw, sh, 16 + dx * 8, 2 + dy * 8, sw * 8, sh * 8);
+    }
+    var aw = model ? 3 : 4;
+    ctx.imageSmoothingEnabled = false;
+    /* legs, arms, body, head, then the overlay layers (trousers, sleeves, jacket, hat) */
+    part(4, 20, 4, 12, 4, 20);
+    part(20, 52, 4, 12, 8, 20);
+    part(4, 36, 4, 12, 4, 20);
+    part(4, 52, 4, 12, 8, 20);
+    part(44, 20, aw, 12, 4 - aw, 8);
+    part(36, 52, aw, 12, 12, 8);
+    part(44, 36, aw, 12, 4 - aw, 8);
+    part(52, 52, aw, 12, 12, 8);
+    part(20, 20, 8, 12, 4, 8);
+    part(20, 36, 8, 12, 4, 8);
+    part(8, 8, 8, 8, 4, 0);
+    part(40, 8, 8, 8, 4, 0);
+  }
+  function skinUI() {
+    var panel = document.getElementById("skin_panel");
+    if (!panel || panel.getAttribute("data-ready") === "1") return;
+    if (!window.wispcraftSkin) return;
+    var file = document.getElementById("skin_file");
+    var model = document.getElementById("skin_model");
+    var applyBtn = document.getElementById("skin_apply");
+    var resetBtn = document.getElementById("skin_reset");
+    var preview = document.getElementById("skin_preview");
+    var status = document.getElementById("skin_status");
+    if (!file || !model || !applyBtn || !resetBtn || !preview || !status) return;
+    panel.setAttribute("data-ready", "1");
+    var pending = null;
+    function say(text, tone) {
+      status.textContent = text || "";
+      status.className = "skin-status" + (tone ? " " + tone : "");
+    }
+    function current() {
+      try { return window.wispcraftSkin.current(); } catch (e) { return null; }
+    }
+    function refresh() {
+      pending = null;
+      var cur = current();
+      applyBtn.disabled = true;
+      resetBtn.disabled = !cur;
+      if (cur) {
+        model.value = cur.model ? "1" : "0";
+        drawSkinPreview(preview, cur.rgba, cur.model);
+        say("Showing the skin saved in this browser.");
+      } else {
+        drawSkinPreview(preview, null, 0);
+        say("No custom skin saved yet. Upload a 64\u00d764 PNG (or a legacy 64\u00d732 one).");
+      }
+    }
+    file.addEventListener("change", function () {
+      var f = file.files && file.files[0];
+      if (!f) return;
+      if (f.size > 4 * 1024 * 1024) {
+        say("That file is larger than 4 MB. Choose a skin PNG instead.", "warn");
+        return;
+      }
+      say("Reading " + f.name + "\u2026");
+      createImageBitmap(f).then(function (bmp) {
+        if (bmp.width !== 64 || (bmp.height !== 64 && bmp.height !== 32)) {
+          throw new Error("size " + bmp.width + "\u00d7" + bmp.height);
+        }
+        var c = document.createElement("canvas");
+        c.width = 64; c.height = bmp.height;
+        var cx = c.getContext("2d");
+        cx.drawImage(bmp, 0, 0);
+        var px = window.wispcraftSkin.normalize(cx.getImageData(0, 0, 64, bmp.height).data);
+        if (!px) throw new Error("size " + bmp.width + "\u00d7" + bmp.height);
+        pending = px;
+        applyBtn.disabled = false;
+        resetBtn.disabled = !current();
+        drawSkinPreview(preview, pending, Number(model.value) ? 1 : 0);
+        say(f.name + " loaded" + (bmp.height === 32 ? " (legacy 64\u00d732 skin completed)" : "") +
+          ". Press Apply skin to use it.");
+      }, function () {
+        say("That file could not be read as a PNG image.", "warn");
+      }).catch(function (err) {
+        var m = /^size /.test(String((err && err.message) || ""));
+        say(m ? "That image is " + String(err.message).slice(5) +
+          ". A skin must be a 64\u00d764 PNG (or a legacy 64\u00d732 PNG)."
+          : "That file could not be read as a PNG image.", "warn");
+        pending = null;
+        applyBtn.disabled = true;
+      });
+    });
+    model.addEventListener("change", function () {
+      var m = Number(model.value) ? 1 : 0;
+      if (pending) drawSkinPreview(preview, pending, m);
+      else { var cur = current(); if (cur) drawSkinPreview(preview, cur.rgba, m); }
+    });
+    applyBtn.addEventListener("click", function () {
+      if (!pending) { say("Upload a PNG skin first.", "warn"); return; }
+      applyBtn.disabled = true;
+      var res = {};
+      try { res = window.wispcraftSkin.apply(pending, Number(model.value) ? 1 : 0); } catch (e) { res = { ok: false }; }
+      if (!res || !res.ok) {
+        applyBtn.disabled = false;
+        say("Could not save the skin in this browser's storage.", "warn");
+        return;
+      }
+      if (res.reloading) { say("Skin applied. Reloading the page\u2026"); return; }
+      /* the reload waits while a sign-in code is on screen: the skin is saved, and Apply can be pressed again once the code is gone */
+      applyBtn.disabled = false;
+      resetBtn.disabled = false;
+      say("Skin applied. Reload the page to see it.");
+    });
+    resetBtn.addEventListener("click", function () {
+      resetBtn.disabled = true;
+      var res = {};
+      try { res = window.wispcraftSkin.resetAndReload(); } catch (e) { res = { ok: false }; }
+      if (!res || !res.ok) {
+        resetBtn.disabled = false;
+        say("Could not reset the skin in this browser's storage.", "warn");
+        return;
+      }
+      if (res.reloading) { say("Default skin saved. Reloading the page\u2026"); return; }
+      resetBtn.disabled = false;
+      say("Default skin saved. Reload the page to see it.");
+    });
+    refresh();
+  }
+  window.__wispcraftSkinUI = skinUI;
+  try { if (document.getElementById && document.getElementById("skin_panel")) skinUI(); } catch (e) {}
   /* Skins and capes only come from the profile API, which cannot answer before the first frame
      is drawn. Keep the last good profile and seed it from memory at start-up so the client has
      the account's real skin from that first frame. The profile editor's picker is fed separately,
@@ -1560,11 +1806,10 @@
         el = document.createElement("div");
         el.id = id;
         el.setAttribute("role", "status");
-        el.style.cssText = "position:fixed;left:50%;top:18px;transform:translateX(-50%);" +
-          "z-index:2147483647;max-width:min(92vw,620px);padding:10px 14px;border-radius:8px;" +
-          "background:rgba(10,12,18,.95);border:1px solid rgba(130,160,255,.5);color:#e6ecff;" +
-          "font:13px/1.45 ui-monospace,Menlo,monospace;text-align:center;" +
-          "box-shadow:0 10px 30px rgba(0,0,0,.55)";
+        el.style.cssText = "position:fixed;left:50%;top:16px;transform:translateX(-50%);" +
+          "z-index:2147483647;max-width:min(92vw,620px);box-sizing:border-box;padding:8px 12px;" +
+          "border-radius:4px;background:rgba(8,12,8,.92);border:1px solid #33501f;color:#cfe3c6;" +
+          "font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-align:center;";
         (document.body || document.documentElement).appendChild(el);
       }
       el.textContent = text;
@@ -2286,34 +2531,19 @@
 
 
 <script id="wispcraft-qol">
-/* Client-side quality-of-life controls. Everything here stays on this page: zoom is a CSS transform
-   on the game canvas, the mouse delta is scaled while it is active, full bright only rewrites the
-   world lightmap's settings block, toggle sprint only holds the client's own Sprint key while moving
-   forward, the keystrokes overlay is a read-out, and render distance writes the client's own saved
-   setting for the next reload. No packet is invented and no reach, speed or movement value is
-   changed. Settings live in localStorage wispcraft_qol; full bright stays compatible with the old
-   wispcraft_fullbright flag. */
+/* Client-side shortcuts that act on the game itself, with no settings screen, panel, button or
+   overlay: hold C for 4x zoom (a CSS transform on the game canvas, with the mouse delta scaled to
+   match), G for full bright (default on, 100% brightness), R for toggle sprint (holds the client's
+   own Sprint key while moving forward). The three keys are fixed and only act while the pointer is
+   locked by the game, so they never fire in the page's own forms. No packet is invented and no
+   reach, speed or movement value is changed. Zoom amount, brightness, full bright and sprint lock
+   are still read from localStorage wispcraft_qol; full bright stays compatible with the old
+   wispcraft_fullbright flag and ?fullbright=0. */
 (function () {
   "use strict";
   var QOL_KEY = "wispcraft_qol", FB_KEY = "wispcraft_fullbright";
-  var ACTIONS = { zoom: "zoomKey", fullBright: "fullBrightKey", sprint: "sprintKey", settings: "settingsKey" };
-  var ACTION_NAMES = { zoom: "zoom", fullBright: "full bright", sprint: "toggle sprint", settings: "open settings" };
-  var DEFAULTS = {
-    zoomKey: "KeyC", zoomAmount: 4,
-    fullBrightKey: "KeyG", fullBright: true, brightness: 100,
-    sprintKey: "KeyR", sprintLock: false,
-    keystrokes: false, settingsKey: "ShiftRight"
-  };
-  var KEY_LABELS = {
-    Space: "Space", ShiftLeft: "Left Shift", ShiftRight: "Right Shift", ControlLeft: "Left Ctrl",
-    ControlRight: "Right Ctrl", AltLeft: "Left Alt", AltRight: "Right Alt", Tab: "Tab",
-    Enter: "Enter", Escape: "Esc", Backspace: "Backspace", CapsLock: "Caps Lock",
-    ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
-    Backquote: "`", Minus: "-", Equal: "=", BracketLeft: "[", BracketRight: "]",
-    Backslash: "\\", Semicolon: ";", Quote: "'", Comma: ",", Period: ".", Slash: "/",
-    Insert: "Insert", Delete: "Delete", Home: "Home", End: "End", PageUp: "Page Up",
-    PageDown: "Page Down", Mouse0: "Mouse left", Mouse1: "Mouse middle", Mouse2: "Mouse right"
-  };
+  var ZOOM_KEY = "KeyC", FULL_BRIGHT_KEY = "KeyG", SPRINT_KEY = "KeyR";
+  var DEFAULTS = { zoomAmount: 4, fullBright: true, brightness: 100, sprintLock: false };
 
   function numberIn(value, low, high, fallback) {
     var n = Number(value);
@@ -2326,13 +2556,8 @@
     var out = {}, k;
     for (k in DEFAULTS) out[k] = DEFAULTS[k];
     if (o && typeof o === "object") {
-      if (typeof o.zoomKey === "string" && o.zoomKey) out.zoomKey = o.zoomKey;
-      if (typeof o.fullBrightKey === "string" && o.fullBrightKey) out.fullBrightKey = o.fullBrightKey;
-      if (typeof o.sprintKey === "string" && o.sprintKey) out.sprintKey = o.sprintKey;
-      if (typeof o.settingsKey === "string" && o.settingsKey) out.settingsKey = o.settingsKey;
       if (typeof o.fullBright === "boolean") out.fullBright = o.fullBright;
       if (typeof o.sprintLock === "boolean") out.sprintLock = o.sprintLock;
-      if (typeof o.keystrokes === "boolean") out.keystrokes = o.keystrokes;
       if (o.zoomAmount !== undefined) {
         out.zoomAmount = Math.round(numberIn(o.zoomAmount, 1.5, 8, DEFAULTS.zoomAmount) * 2) / 2;
       }
@@ -2380,15 +2605,6 @@
       } catch (e) {}
     }
   }
-  function keyLabel(code) {
-    code = String(code || "");
-    if (KEY_LABELS[code]) return KEY_LABELS[code];
-    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
-    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
-    if (/^F([1-9]|1[0-2])$/.test(code)) return code;
-    if (/^Numpad/.test(code)) return "Num " + code.slice(6);
-    return code || "?";
-  }
   function eventCode(ev) {
     if (!ev) return "";
     if (typeof ev.code === "string" && ev.code) return ev.code;
@@ -2414,63 +2630,9 @@
     try { ev.stopImmediatePropagation(); } catch (e) {}
   }
 
-  /* ---------------------------------------------------------------- join watcher and ping */
-  (function watchJoin() {
-    try {
-      var proto = window.WebSocket && window.WebSocket.prototype;
-      if (proto && typeof proto.send === "function" && !proto.__wispcraftQolWatch) {
-        proto.__wispcraftQolWatch = 1;
-        var prev = proto.send;
-        proto.send = function (data) {
-          try {
-            var u8 = null;
-            if (data instanceof ArrayBuffer) u8 = new Uint8Array(data);
-            else if (data && data.buffer instanceof ArrayBuffer) {
-              u8 = new Uint8Array(data.buffer, data.byteOffset || 0, data.byteLength);
-            }
-            if (u8 && u8.length >= 12 && u8[0] === 1 && u8[5] === 1) {
-              var host = "";
-              for (var i = 8; i < u8.length; i++) {
-                var c = u8[i];
-                if (!c) break;
-                host += String.fromCharCode(c);
-              }
-              var port = u8[6] | (u8[7] << 8);
-              if (host && port !== 443 && /^[a-z0-9][a-z0-9.-]*$/i.test(host)) {
-                window.wispcraftLastJoin = { requested: host.toLowerCase(), host: host.toLowerCase(), port: port, at: Date.now() };
-              }
-            }
-          } catch (e) {}
-          return prev.apply(this, arguments);
-        };
-      }
-      var note = window.wispcraftNote;
-      if (typeof note === "function" && !note.__wispcraftQol) {
-        var wrapped = function (msg) {
-          try {
-            var m = /^srv ([^ ]+) -> (.+)$/.exec(String(msg));
-            if (m && window.wispcraftLastJoin && window.wispcraftLastJoin.requested === m[1]) {
-              var parts = String(m[2]).split(":"), port = parts[1] ? parseInt(parts[1], 10) : 0;
-              if (parts[0]) window.wispcraftLastJoin.host = parts[0];
-              if (port) window.wispcraftLastJoin.port = port;
-            }
-          } catch (e) {}
-          return note.apply(this, arguments);
-        };
-        wrapped.__wispcraftQol = true;
-        window.wispcraftNote = wrapped;
-      }
-    } catch (e) {}
-  })();
-
-  /* ---------------------------------------------------------------- state */
-  var panelOpen = false, capturing = null, panelEl = null, ui = {};
-  var swallowed = {}, pressed = {}, mousePressed = {};
-  var forwardDown = false, shiftDown = false, sprintSynthetic = false;
+  /* ---------------------------------------------------------------- zoom */
+  var swallowed = {}, forwardDown = false, shiftDown = false, sprintSynthetic = false;
   var zoomHeld = false, zoomProgress = 0, zoomTarget = 0, zoomRaf = 0, zoomCanvasEl = null;
-  var fpsRunning = false, fpsRaf = 0, fpsFrames = 0, fpsLast = 0, fpsValue = null;
-  var pingAlive = false, pingTimer = 0, pingBusy = false, pingMs = null, pingWhy = "";
-  var currentRenderDistance = null;
 
   function currentZoomScale() { return 1 + (settings.zoomAmount - 1) * zoomProgress; }
   function zoomElement() {
@@ -2507,13 +2669,12 @@
     zoomProgress += (zoomTarget - zoomProgress) * 0.28;
     if (Math.abs(zoomTarget - zoomProgress) < 0.01) zoomProgress = zoomTarget;
     applyZoomTransform();
-    if (panelOpen) { zoomProgress = 0; zoomTarget = 0; zoomHeld = false; applyZoomTransform(); return; }
     if (zoomProgress !== zoomTarget) zoomRaf = raf(stepZoom);
     else if (zoomProgress === 0) applyZoomTransform();
   }
   function setZoom(on) {
     on = !!on;
-    if (on && !pointerLocked() && !panelOpen) return;
+    if (on && !pointerLocked()) return;
     if (on === zoomHeld) { if (!on) return; }
     zoomHeld = on;
     zoomTarget = on ? 1 : 0;
@@ -2530,7 +2691,7 @@
     } catch (e) {}
   }
   function scaleMouse(ev) {
-    if (!ev || panelOpen || zoomProgress <= 0.01) return;
+    if (!ev || zoomProgress <= 0.01) return;
     var s = currentZoomScale();
     if (!(s > 1.0001)) return;
     var k = 1 / s;
@@ -2558,7 +2719,7 @@
     try { target.dispatchEvent(ev); } catch (e) {}
   }
   function wantSprint() {
-    return !!(settings.sprintLock && !panelOpen && pointerLocked() && forwardDown && !shiftDown);
+    return !!(settings.sprintLock && pointerLocked() && forwardDown && !shiftDown);
   }
   function syncSprint() {
     var want = wantSprint();
@@ -2567,12 +2728,10 @@
     /* Left Ctrl is the game's own default Sprint key, so the server sees an ordinary sprint,
        exactly as if the player were holding it. */
     dispatchKey(want ? "keydown" : "keyup", "ControlLeft", "Control", 17);
-    updateKeystrokes();
   }
   function toggleSprintLock() {
     settings.sprintLock = !settings.sprintLock;
     saveSettings();
-    updateUI();
     syncSprint();
     try { window.wispcraftNote("toggle sprint " + (settings.sprintLock ? "on" : "off")); } catch (e) {}
   }
@@ -2580,20 +2739,14 @@
     settings.fullBright = !settings.fullBright;
     saveSettings();
     applyFullBright(true);
-    updateUI();
     try { window.wispcraftNote("full bright " + (settings.fullBright ? "on" : "off")); } catch (e) {}
-  }
-  function resetKeys() {
-    pressed = {};
-    mousePressed = {};
-    forwardDown = false;
-    shiftDown = false;
-    updateKeystrokes();
-    syncSprint();
   }
   function releaseAll() {
     setZoom(false);
-    resetKeys();
+    swallowed = {};
+    forwardDown = false;
+    shiftDown = false;
+    syncSprint();
   }
   function onPointerLockChange() {
     if (!pointerLocked()) releaseAll();
@@ -2602,600 +2755,50 @@
   function onKeyDown(ev) {
     if (!ev || ev.__wispcraftQol) return;
     var code = eventCode(ev);
-    if (capturing) {
-      blockEvent(ev);
-      if (code === "Escape") {
-        capturing = null;
-        showNote("");
-        updateUI();
-        return;
-      }
-      if (!code || code === "Unidentified") return;
-      setBinding(capturing, code);
-      return;
-    }
     if (swallowed[code]) { blockEvent(ev); return; }
-    if (panelOpen) {
-      if (code === "Escape" && !isEditable(ev.target)) { blockEvent(ev); closePanel(); }
-      return;
-    }
     if (isEditable(ev.target)) return;
     var locked = pointerLocked();
     var plain = !ev.ctrlKey && !ev.altKey && !ev.metaKey;
-    if (code === settings.zoomKey && zoomHeld) { swallowed[code] = true; blockEvent(ev); return; }
-    if (code === settings.zoomKey && plain && locked) {
+    if (code === ZOOM_KEY && zoomHeld) { swallowed[code] = true; blockEvent(ev); return; }
+    if (code === ZOOM_KEY && plain && locked) {
       if (ev.repeat) { swallowed[code] = true; blockEvent(ev); return; }
       swallowed[code] = true;
       blockEvent(ev);
       setZoom(true);
       return;
     }
-    if (code === settings.fullBrightKey && plain && (locked || ev.repeat)) {
+    if (code === FULL_BRIGHT_KEY && plain && (locked || ev.repeat)) {
       swallowed[code] = true;
       blockEvent(ev);
       if (!ev.repeat) toggleFullBright();
       return;
     }
-    if (code === settings.sprintKey && plain && (locked || ev.repeat)) {
+    if (code === SPRINT_KEY && plain && (locked || ev.repeat)) {
       swallowed[code] = true;
       blockEvent(ev);
       if (!ev.repeat) toggleSprintLock();
       return;
     }
-    if (code === settings.settingsKey && locked) {
-      swallowed[code] = true;
-      blockEvent(ev);
-      if (!ev.repeat) openPanel();
-      return;
-    }
     if (code === "KeyW" || code === "ArrowUp") forwardDown = true;
     if (code === "ShiftLeft" || code === "ShiftRight") shiftDown = true;
-    if (code) pressed[code] = true;
-    updateKeystrokes();
     syncSprint();
   }
   function onKeyUp(ev) {
     if (!ev || ev.__wispcraftQol) return;
     var code = eventCode(ev);
-    if (capturing) { blockEvent(ev); return; }
     if (swallowed[code]) {
       delete swallowed[code];
       blockEvent(ev);
-      if (code === settings.zoomKey) setZoom(false);
+      if (code === ZOOM_KEY) setZoom(false);
       return;
     }
-    if (panelOpen) return;
     if (code === "KeyW" || code === "ArrowUp") forwardDown = false;
     if (code === "ShiftLeft" || code === "ShiftRight") shiftDown = false;
-    if (code) delete pressed[code];
-    updateKeystrokes();
-    if (code === settings.zoomKey && zoomHeld) { setZoom(false); blockEvent(ev); }
+    if (code === ZOOM_KEY && zoomHeld) { setZoom(false); blockEvent(ev); }
     syncSprint();
   }
-  function onMouseDown(ev) {
-    if (!ev || ev.__wispcraftQol) return;
-    if (typeof ev.button === "number") mousePressed["Mouse" + ev.button] = true;
-    updateKeystrokes();
-  }
-  function onMouseUp(ev) {
-    if (!ev || ev.__wispcraftQol) return;
-    if (typeof ev.button === "number") delete mousePressed["Mouse" + ev.button];
-    updateKeystrokes();
-  }
-  function onBlur() {
-    capturing = null;
-    releaseAll();
-    updateUI();
-  }
+  function onBlur() { releaseAll(); }
   function onMouseMove(ev) { scaleMouse(ev); }
-
-  /* ---------------------------------------------------------------- settings panel */
-  function showNote(text) {
-    if (ui.note) ui.note.textContent = text || "";
-  }
-  function setBinding(action, code) {
-    var prop = ACTIONS[action];
-    if (!prop) { capturing = null; updateUI(); return; }
-    for (var other in ACTIONS) {
-      var oprop = ACTIONS[other];
-      if (other !== action && settings[oprop] === code) {
-        capturing = null;
-        updateUI();
-        showNote(keyLabel(code) + " is already used for " + ACTION_NAMES[other] + ". Choose another key.");
-        return;
-      }
-    }
-    settings[prop] = code;
-    capturing = null;
-    saveSettings();
-    updateUI();
-    try { window.wispcraftNote(ACTION_NAMES[action] + " key set to " + keyLabel(code)); } catch (e) {}
-    showNote(ACTION_NAMES[action] + " key set to " + keyLabel(code) + ".");
-  }
-  function startCapture(action) {
-    capturing = action;
-    showNote("Press a key for " + ACTION_NAMES[action] + " (Esc cancels).");
-    updateUI();
-  }
-  function keyButton(parent, action) {
-    var b = makeEl("button", "wq-key", "");
-    b.type = "button";
-    b.setAttribute("data-action", action);
-    b.addEventListener("click", function () { startCapture(action); });
-    parent.appendChild(b);
-    return b;
-  }
-  function row(parent, labelText, control) {
-    var r = makeEl("div", "wq-row", "");
-    var l = makeEl("span", "wq-label", labelText);
-    r.appendChild(l);
-    r.appendChild(control);
-    parent.appendChild(r);
-    return r;
-  }
-  function makeEl(tag, cls, text) {
-    var el = document.createElement(tag);
-    if (cls) el.className = cls;
-    if (text != null) el.textContent = text;
-    return el;
-  }
-  function installStyle() {
-    if (document.getElementById("wispcraft_qol_style")) return;
-    var st = document.createElement("style");
-    st.id = "wispcraft_qol_style";
-    st.textContent = [
-      "#wispcraft_qol_open{position:fixed;right:10px;bottom:10px;z-index:2147483640;padding:7px 11px;",
-      "background:rgba(10,16,32,.88);border:1px solid rgba(130,160,255,.55);border-radius:6px;",
-      "color:#dce6ff;font:12px/1.2 ui-monospace,Menlo,Consolas,monospace;cursor:pointer;opacity:.78}",
-      "#wispcraft_qol_open:hover{opacity:1}",
-      "#wispcraft_qol_panel{position:fixed;inset:0;z-index:2147483647;display:none;align-items:center;",
-      "justify-content:center;background:rgba(3,5,10,.72);font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;color:#dce6ff}",
-      "#wispcraft_qol_panel.open{display:flex}",
-      ".wq-card{width:min(94vw,470px);max-height:90vh;overflow:auto;box-sizing:border-box;padding:16px 18px;",
-      "background:#0a1020;border:1px solid rgba(130,160,255,.55);border-radius:10px;",
-      "box-shadow:0 18px 50px rgba(0,0,0,.65)}",
-      ".wq-head{display:flex;align-items:center;justify-content:space-between;margin:0 0 8px}",
-      ".wq-head strong{font-size:15px;letter-spacing:.04em;color:#fff}",
-      ".wq-x{background:#131d2e;border:1px solid rgba(130,160,255,.35);border-radius:4px;color:#dce6ff;",
-      "font:15px/1 monospace;padding:2px 8px;cursor:pointer}",
-      ".wq-stats{display:flex;flex-wrap:wrap;gap:6px 16px;padding:7px 10px;margin:0 0 12px;",
-      "background:#111a2c;border-radius:6px;color:#b8c8ee}",
-      ".wq-stats b{color:#8fe36a}",
-      ".wq-sec{border-top:1px solid rgba(130,160,255,.18);padding:10px 0 4px}",
-      ".wq-title{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:#8fa8e8;margin:0 0 6px}",
-      ".wq-row{display:flex;align-items:center;gap:10px;min-height:28px;margin:4px 0;flex-wrap:wrap}",
-      ".wq-label{flex:1;min-width:130px;color:#cfd9f2}",
-      ".wq-key,.wq-btn{background:#131d2e;border:1px solid rgba(130,160,255,.35);border-radius:4px;",
-      "color:#dce6ff;font:12px/1.2 ui-monospace,Menlo,Consolas,monospace;padding:5px 9px;cursor:pointer}",
-      ".wq-key{min-width:64px}",
-      ".wq-btn.on{background:#203a16;border-color:#5b9a3f;color:#a8f07a}",
-      ".wq-card input[type=range]{flex:1;min-width:130px;accent-color:#5b9a3f}",
-      ".wq-card input[type=checkbox]{width:16px;height:16px;accent-color:#5b9a3f}",
-      ".wq-out{min-width:42px;text-align:right;color:#a8f07a}",
-      ".wq-muted{color:#8fa088;font-size:11px}",
-      "#wispcraft_qol_note{min-height:18px;color:#d6c37a;font-size:11px;margin:6px 0 0}",
-      ".wq-keys{position:fixed;left:12px;bottom:34px;z-index:2147483640;display:none;gap:4px;",
-      "grid-template-columns:repeat(3,38px);grid-auto-rows:30px;pointer-events:none;user-select:none;",
-      "font:11px/1 ui-monospace,Menlo,Consolas,monospace;color:#dce6ff}",
-      ".wq-keys .k{display:flex;align-items:center;justify-content:center;border-radius:4px;",
-      "background:rgba(8,12,22,.55);border:1px solid rgba(180,200,255,.25)}",
-      ".wq-keys .k.on{background:rgba(91,154,63,.65);border-color:#a8f07a;color:#fff}",
-      ".wq-keys .kw{grid-column:2;grid-row:1}.wq-keys .ka{grid-column:1;grid-row:2}",
-      ".wq-keys .ks{grid-column:2;grid-row:2}.wq-keys .kd{grid-column:3;grid-row:2}",
-      ".wq-keys .ksp{grid-column:1/4;grid-row:3}.wq-keys .kshift{grid-column:1/3;grid-row:4}",
-      ".wq-keys .kctrl{grid-column:3;grid-row:4}.wq-keys .klmb{grid-column:1/3;grid-row:5}",
-      ".wq-keys .krmb{grid-column:3;grid-row:5}"
-    ].join("");
-    (document.head || document.documentElement).appendChild(st);
-  }
-  function buildPanel() {
-    if (panelEl) return;
-    installStyle();
-    var openBtn = makeEl("button", "", "Client settings");
-    openBtn.id = "wispcraft_qol_open";
-    openBtn.type = "button";
-    openBtn.title = "Open client settings (" + keyLabel(settings.settingsKey) + ")";
-    openBtn.addEventListener("click", function () { openPanel(); });
-    document.body.appendChild(openBtn);
-
-    var keys = makeEl("div", "wq-keys", "");
-    keys.id = "wispcraft_qol_keys";
-    var keyDefs = [
-      ["kw", "KeyW", "W"], ["ka", "KeyA", "A"], ["ks", "KeyS", "S"], ["kd", "KeyD", "D"],
-      ["ksp", "Space", "Space"], ["kshift", "ShiftLeft", "Shift"], ["kctrl", "ControlLeft", "Ctrl"],
-      ["klmb", "Mouse0", "LMB"], ["krmb", "Mouse2", "RMB"]
-    ];
-    ui.keyBoxes = {};
-    for (var i = 0; i < keyDefs.length; i++) {
-      var kd = keyDefs[i], box = makeEl("div", "k " + kd[0], kd[2]);
-      box.setAttribute("data-key", kd[1]);
-      keys.appendChild(box);
-      ui.keyBoxes[kd[1]] = box;
-    }
-    document.body.appendChild(keys);
-    ui.keys = keys;
-
-    panelEl = makeEl("div", "", "");
-    panelEl.id = "wispcraft_qol_panel";
-    panelEl.setAttribute("role", "dialog");
-    panelEl.setAttribute("aria-label", "Client settings");
-    var card = makeEl("div", "wq-card", "");
-    panelEl.appendChild(card);
-    var head = makeEl("div", "wq-head", "");
-    head.appendChild(makeEl("strong", "", "Client settings"));
-    var x = makeEl("button", "wq-x", "\u00d7");
-    x.type = "button";
-    x.setAttribute("aria-label", "Close client settings");
-    x.addEventListener("click", function () { closePanel(); });
-    head.appendChild(x);
-    card.appendChild(head);
-
-    var stats = makeEl("div", "wq-stats", "");
-    var fpsWrap = makeEl("span", "", "FPS ");
-    ui.fps = makeEl("b", "", "--");
-    fpsWrap.appendChild(ui.fps);
-    stats.appendChild(fpsWrap);
-    var pingWrap = makeEl("span", "", "Ping ");
-    ui.ping = makeEl("b", "", "--");
-    pingWrap.appendChild(ui.ping);
-    stats.appendChild(pingWrap);
-    ui.pingHost = makeEl("span", "wq-muted", "not joined");
-    stats.appendChild(ui.pingHost);
-    card.appendChild(stats);
-
-    var secZoom = makeEl("div", "wq-sec", "");
-    secZoom.appendChild(makeEl("div", "wq-title", "Zoom"));
-    ui.zoomKey = keyButton(secZoom, "zoom");
-    row(secZoom, "Hold key", ui.zoomKey);
-    var zr = makeEl("div", "wq-row", "");
-    zr.appendChild(makeEl("span", "wq-label", "Zoom amount"));
-    ui.zoomAmount = makeEl("input", "", "");
-    ui.zoomAmount.type = "range";
-    ui.zoomAmount.min = "1.5";
-    ui.zoomAmount.max = "8";
-    ui.zoomAmount.step = "0.5";
-    ui.zoomAmount.addEventListener("input", function () {
-      settings.zoomAmount = normalize({ zoomAmount: ui.zoomAmount.value }).zoomAmount;
-      saveSettings();
-      updateUI();
-    });
-    zr.appendChild(ui.zoomAmount);
-    ui.zoomOut = makeEl("b", "wq-out", "4x");
-    zr.appendChild(ui.zoomOut);
-    secZoom.appendChild(zr);
-    secZoom.appendChild(makeEl("div", "wq-muted", "Mouse sensitivity scales down by the zoom amount while you hold the key."));
-    card.appendChild(secZoom);
-
-    var secFb = makeEl("div", "wq-sec", "");
-    secFb.appendChild(makeEl("div", "wq-title", "Full bright"));
-    var fbr = makeEl("div", "wq-row", "");
-    ui.fullBright = makeEl("input", "", "");
-    ui.fullBright.type = "checkbox";
-    ui.fullBright.addEventListener("change", function () {
-      settings.fullBright = !!ui.fullBright.checked;
-      saveSettings();
-      applyFullBright(true);
-      updateUI();
-    });
-    fbr.appendChild(ui.fullBright);
-    fbr.appendChild(makeEl("span", "wq-label", "Full bright on"));
-    secFb.appendChild(fbr);
-    ui.fullBrightKey = keyButton(secFb, "fullBright");
-    row(secFb, "Toggle key", ui.fullBrightKey);
-    var br = makeEl("div", "wq-row", "");
-    br.appendChild(makeEl("span", "wq-label", "Brightness / gamma"));
-    ui.brightness = makeEl("input", "", "");
-    ui.brightness.type = "range";
-    ui.brightness.min = "0";
-    ui.brightness.max = "100";
-    ui.brightness.step = "5";
-    ui.brightness.addEventListener("input", function () {
-      settings.brightness = normalize({ brightness: ui.brightness.value }).brightness;
-      saveSettings();
-      applyFullBright(false);
-      updateUI();
-    });
-    br.appendChild(ui.brightness);
-    ui.brightnessOut = makeEl("b", "wq-out", "100%");
-    br.appendChild(ui.brightnessOut);
-    secFb.appendChild(br);
-    secFb.appendChild(makeEl("div", "wq-muted", "Only the world lightmap is brightened; caves and night get lighter. No packets change."));
-    card.appendChild(secFb);
-
-    var secExtras = makeEl("div", "wq-sec", "");
-    secExtras.appendChild(makeEl("div", "wq-title", "Extras"));
-    var sr = makeEl("div", "wq-row", "");
-    ui.sprintLock = makeEl("input", "", "");
-    ui.sprintLock.type = "checkbox";
-    ui.sprintLock.addEventListener("change", function () {
-      settings.sprintLock = !!ui.sprintLock.checked;
-      saveSettings();
-      updateUI();
-      syncSprint();
-    });
-    sr.appendChild(ui.sprintLock);
-    sr.appendChild(makeEl("span", "wq-label", "Toggle sprint (hold forward)"));
-    secExtras.appendChild(sr);
-    ui.sprintKey = keyButton(secExtras, "sprint");
-    row(secExtras, "Sprint toggle key", ui.sprintKey);
-    secExtras.appendChild(makeEl("div", "wq-muted", "When on, holding W also holds the game's own Left Ctrl Sprint key."));
-    var kr = makeEl("div", "wq-row", "");
-    ui.keystrokes = makeEl("input", "", "");
-    ui.keystrokes.type = "checkbox";
-    ui.keystrokes.addEventListener("change", function () {
-      settings.keystrokes = !!ui.keystrokes.checked;
-      saveSettings();
-      updateUI();
-    });
-    kr.appendChild(ui.keystrokes);
-    kr.appendChild(makeEl("span", "wq-label", "Keystrokes display"));
-    secExtras.appendChild(kr);
-    card.appendChild(secExtras);
-
-    var secRd = makeEl("div", "wq-sec", "");
-    secRd.appendChild(makeEl("div", "wq-title", "Render distance"));
-    var rr = makeEl("div", "wq-row", "");
-    ui.rdButtons = {};
-    var choices = [2, 4, 8, 12, 16];
-    for (var j = 0; j < choices.length; j++) {
-      (function (n) {
-        var b = makeEl("button", "wq-btn", String(n));
-        b.type = "button";
-        b.addEventListener("click", function () { setRenderDistance(n); });
-        rr.appendChild(b);
-        ui.rdButtons[n] = b;
-      })(choices[j]);
-    }
-    rr.appendChild(makeEl("span", "wq-label", "Now: "));
-    ui.rdNow = makeEl("b", "wq-out", "--");
-    rr.appendChild(ui.rdNow);
-    secRd.appendChild(rr);
-    var rnote = makeEl("div", "wq-row", "");
-    ui.rdNote = makeEl("span", "wq-muted", "Uses the game's saved setting; reload the page to apply.");
-    rnote.appendChild(ui.rdNote);
-    var reload = makeEl("button", "wq-btn", "Reload page");
-    reload.type = "button";
-    reload.addEventListener("click", function () { try { location.reload(); } catch (e) {} });
-    rnote.appendChild(reload);
-    secRd.appendChild(rnote);
-    card.appendChild(secRd);
-
-    var note = makeEl("div", "", "");
-    note.id = "wispcraft_qol_note";
-    card.appendChild(note);
-    ui.note = note;
-
-    var foot = makeEl("div", "wq-muted", "");
-    foot.style.marginTop = "8px";
-    ui.settingsKey = keyButton(foot, "settings");
-    var pre = makeEl("span", "wq-label", "Open settings key: ");
-    foot.insertBefore(pre, ui.settingsKey);
-    card.appendChild(foot);
-
-    row(card, "", (function () {
-      var close = makeEl("button", "wq-btn", "Done");
-      close.type = "button";
-      close.addEventListener("click", function () { closePanel(); });
-      return close;
-    })());
-
-    panelEl.addEventListener("keydown", function (ev) { ev.stopPropagation(); });
-    panelEl.addEventListener("keyup", function (ev) { ev.stopPropagation(); });
-    panelEl.addEventListener("keypress", function (ev) { ev.stopPropagation(); });
-    document.body.appendChild(panelEl);
-    ui.panel = panelEl;
-  }
-  function updateKeystrokes() {
-    if (!ui.keys) return;
-    ui.keys.style.display = settings.keystrokes && !panelOpen ? "grid" : "none";
-    var map = ui.keyBoxes || {};
-    var down = function (code) {
-      if (code === "ShiftLeft") return !!pressed.ShiftLeft || !!pressed.ShiftRight;
-      if (code === "ControlLeft") return !!pressed.ControlLeft || sprintSynthetic;
-      if (code === "KeyW") return !!pressed.KeyW || !!pressed.ArrowUp;
-      return !!pressed[code] || !!mousePressed[code];
-    };
-    for (var code in map) {
-      try { map[code].classList.toggle("on", down(code)); } catch (e) {}
-    }
-  }
-  function updateUI() {
-    if (!ui.panel) return;
-    if (ui.zoomKey) ui.zoomKey.textContent = capturing === "zoom" ? "Press a key..." : keyLabel(settings.zoomKey);
-    if (ui.fullBrightKey) ui.fullBrightKey.textContent = capturing === "fullBright" ? "Press a key..." : keyLabel(settings.fullBrightKey);
-    if (ui.sprintKey) ui.sprintKey.textContent = capturing === "sprint" ? "Press a key..." : keyLabel(settings.sprintKey);
-    if (ui.settingsKey) ui.settingsKey.textContent = capturing === "settings" ? "Press a key..." : keyLabel(settings.settingsKey);
-    if (ui.zoomAmount) ui.zoomAmount.value = String(settings.zoomAmount);
-    if (ui.zoomOut) ui.zoomOut.textContent = settings.zoomAmount + "x";
-    if (ui.brightness) ui.brightness.value = String(settings.brightness);
-    if (ui.brightnessOut) ui.brightnessOut.textContent = settings.brightness + "%";
-    if (ui.fullBright) ui.fullBright.checked = !!settings.fullBright;
-    if (ui.sprintLock) ui.sprintLock.checked = !!settings.sprintLock;
-    if (ui.keystrokes) ui.keystrokes.checked = !!settings.keystrokes;
-    if (ui.fps) ui.fps.textContent = fpsValue == null ? "--" : String(fpsValue);
-    updatePing();
-    updateRenderDistanceUI();
-    updateKeystrokes();
-  }
-  function updatePing() {
-    if (ui.ping) ui.ping.textContent = pingMs == null ? "--" : String(pingMs) + " ms";
-    if (ui.pingHost) {
-      var join = window.wispcraftLastJoin;
-      if (!join || !join.host) ui.pingHost.textContent = "not joined to a server";
-      else ui.pingHost.textContent = (join.requested && join.requested !== join.host ? join.requested + " \u2192 " : "") +
-        join.host + (pingMs == null && pingWhy ? " (" + pingWhy + ")" : " \u00b7 status ping");
-    }
-  }
-  function refreshPing() {
-    var join = window.wispcraftLastJoin;
-    pingWhy = "";
-    if (!join || !join.host || typeof window.wispcraftPingTarget !== "function") {
-      pingMs = null;
-      updatePing();
-      return;
-    }
-    if (pingBusy) return;
-    pingBusy = true;
-    if (ui.ping) ui.ping.textContent = "...";
-    var asked = { host: join.host, port: join.port };
-    try {
-      Promise.resolve(window.wispcraftPingTarget(asked.host, asked.port)).then(function (res) {
-        pingBusy = false;
-        if (!panelOpen) return;
-        if (res && res.ok) { pingMs = res.ms; pingWhy = ""; }
-        else { pingMs = null; pingWhy = (res && res.why) || "no answer"; }
-        updatePing();
-      }, function () {
-        pingBusy = false;
-        if (!panelOpen) return;
-        pingMs = null;
-        pingWhy = "no answer";
-        updatePing();
-      });
-    } catch (e) {
-      pingBusy = false;
-      pingMs = null;
-      pingWhy = "probe failed";
-      updatePing();
-    }
-  }
-  function startStats() {
-    if (!fpsRunning && typeof window.requestAnimationFrame === "function") {
-      fpsRunning = true;
-      fpsFrames = 0;
-      fpsLast = (window.performance && performance.now) ? performance.now() : Date.now();
-      var tick = function (now) {
-        if (!panelOpen) { fpsRunning = false; return; }
-        fpsFrames++;
-        if (now - fpsLast >= 500) {
-          fpsValue = Math.round(fpsFrames * 1000 / (now - fpsLast));
-          fpsFrames = 0;
-          fpsLast = now;
-          if (ui.fps) ui.fps.textContent = String(fpsValue);
-        }
-        fpsRaf = window.requestAnimationFrame(tick);
-      };
-      fpsRaf = window.requestAnimationFrame(tick);
-    }
-    if (!pingAlive) {
-      pingAlive = true;
-      refreshPing();
-      var loop = function () {
-        if (!panelOpen) { pingAlive = false; return; }
-        refreshPing();
-        pingTimer = setTimeout(loop, 8000);
-      };
-      pingTimer = setTimeout(loop, 8000);
-    }
-  }
-  function stopStats() {
-    fpsRunning = false;
-    if (fpsRaf && typeof window.cancelAnimationFrame === "function") {
-      try { window.cancelAnimationFrame(fpsRaf); } catch (e) {}
-    }
-    fpsRaf = 0;
-    pingAlive = false;
-    if (pingTimer) clearTimeout(pingTimer);
-    pingTimer = 0;
-  }
-  function openPanel() {
-    buildPanel();
-    if (panelOpen) return;
-    panelOpen = true;
-    capturing = null;
-    releaseAll();
-    try { if (document.exitPointerLock && document.pointerLockElement) document.exitPointerLock(); } catch (e) {}
-    panelEl.classList.add("open");
-    showNote("");
-    updateUI();
-    startStats();
-    refreshRenderDistance();
-  }
-  function closePanel() {
-    if (!panelOpen) return;
-    panelOpen = false;
-    capturing = null;
-    stopStats();
-    if (panelEl) panelEl.classList.remove("open");
-    showNote("");
-    updateUI();
-  }
-
-  /* ---------------------------------------------------------------- render distance setting */
-  function b64ToBytes(b64) {
-    var bin = atob(String(b64 || "")), out = new Uint8Array(bin.length);
-    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
-  function bytesToB64(bytes) {
-    var bin = "", step = 8192;
-    for (var i = 0; i < bytes.length; i += step) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + step, bytes.length)));
-    }
-    return btoa(bin);
-  }
-  function readClientSettings() {
-    return new Promise(function (resolve, reject) {
-      var raw = null;
-      try { raw = localStorage.getItem("_eaglercraftX.g"); } catch (e) {}
-      if (!raw) { reject(new Error("the game has not saved its settings yet")); return; }
-      if (typeof Response !== "function" || typeof Blob !== "function" ||
-          typeof DecompressionStream !== "function") {
-        reject(new Error("this browser cannot read the game settings here"));
-        return;
-      }
-      try {
-        var bytes = b64ToBytes(raw);
-        new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip")))
-          .text().then(resolve, reject);
-      } catch (e) { reject(e); }
-    });
-  }
-  function writeRenderDistance(rd) {
-    rd = parseInt(rd, 10);
-    if (!(rd >= 2 && rd <= 32)) return Promise.reject(new Error("render distance out of range"));
-    return readClientSettings().then(function (text) {
-      if (!/^renderDistance:\d+$/m.test(text)) throw new Error("the game settings have no renderDistance line");
-      if (typeof CompressionStream !== "function") throw new Error("this browser cannot save the game settings here");
-      var next = text.replace(/^renderDistance:\d+$/m, "renderDistance:" + rd);
-      return new Response(new Blob([next]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-    }).then(function (buf) {
-      localStorage.setItem("_eaglercraftX.g", bytesToB64(new Uint8Array(buf)));
-      return rd;
-    });
-  }
-  function updateRenderDistanceUI() {
-    if (!ui.rdNow) return;
-    ui.rdNow.textContent = currentRenderDistance == null ? "--" : String(currentRenderDistance);
-    for (var n in ui.rdButtons) {
-      try { ui.rdButtons[n].classList.toggle("on", currentRenderDistance != null && Number(n) === currentRenderDistance); } catch (e) {}
-    }
-  }
-  function refreshRenderDistance() {
-    if (!ui.rdNote) return;
-    readClientSettings().then(function (text) {
-      var m = /^renderDistance:(\d+)$/m.exec(text);
-      currentRenderDistance = m ? parseInt(m[1], 10) : null;
-      updateRenderDistanceUI();
-    }, function () {
-      currentRenderDistance = null;
-      updateRenderDistanceUI();
-    });
-  }
-  function setRenderDistance(rd) {
-    if (ui.rdNote) ui.rdNote.textContent = "Saving render distance " + rd + "...";
-    writeRenderDistance(rd).then(function (val) {
-      currentRenderDistance = val;
-      updateRenderDistanceUI();
-      if (ui.rdNote) ui.rdNote.textContent = "Saved render distance " + val + ". Reload the page to apply it.";
-      try { window.wispcraftNote("render distance saved: " + val + " (reload to apply)"); } catch (e) {}
-    }, function (err) {
-      if (ui.rdNote) {
-        ui.rdNote.textContent = "Could not change it here (" + ((err && err.message) || err) +
-          "). Change it in the game's video settings instead.";
-      }
-    });
-  }
 
   /* ---------------------------------------------------------------- boot */
   try {
@@ -3204,45 +2807,26 @@
       window.addEventListener("keyup", onKeyUp, true);
       window.addEventListener("mousemove", onMouseMove, true);
       window.addEventListener("pointermove", onMouseMove, true);
-      window.addEventListener("mousedown", onMouseDown, true);
-      window.addEventListener("mouseup", onMouseUp, true);
       window.addEventListener("blur", onBlur);
     }
     if (document.addEventListener) document.addEventListener("pointerlockchange", onPointerLockChange);
   } catch (e) {}
-  function boot() {
-    try {
-      buildPanel();
-      applyFullBright(true);
-      updateUI();
-    } catch (e) {}
-  }
-  if (document.readyState === "loading" && document.addEventListener) {
-    document.addEventListener("DOMContentLoaded", boot);
-  } else {
-    boot();
-  }
+  try { applyFullBright(true); } catch (e) {}
   /* exposed for tests and for a quick console check; nothing here needs it to run */
   try {
     window.__wispcraftQol = {
+      keys: { zoom: ZOOM_KEY, fullBright: FULL_BRIGHT_KEY, sprint: SPRINT_KEY },
       state: function () { return settings; },
       save: saveSettings,
       normalize: normalize,
-      keyLabel: keyLabel,
       toggleFullBright: toggleFullBright,
       toggleSprint: toggleSprintLock,
-      open: openPanel,
-      close: closePanel,
-      isOpen: function () { return panelOpen; },
       zoomHeld: function () { return zoomHeld; },
       setZoomHeld: setZoom,
       currentZoomScale: currentZoomScale,
       mouseScale: function () { return zoomProgress > 0.01 ? 1 / currentZoomScale() : 1; },
       zoomProgress: function () { return zoomProgress; },
-      dispatchSprint: syncSprint,
-      readClientSettings: readClientSettings,
-      writeRenderDistance: writeRenderDistance,
-      lastJoin: function () { return window.wispcraftLastJoin || null; }
+      dispatchSprint: syncSprint
     };
   } catch (e) {}
 })();
