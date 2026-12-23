@@ -1,6 +1,6 @@
 # Eaglercraft Wispcraft client
 
-Edited by **Lunamix_** (in-game name **th3enforcer**).
+Edited by **Lunamix_** .
 
 This repository hosts an Eaglercraft 26.3 client with the Wispcraft bundle, a server picker and
 small client-side quality-of-life controls (zoom, full bright brightness, toggle sprint, a settings
