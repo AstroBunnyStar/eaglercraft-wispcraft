@@ -2013,15 +2013,15 @@ block; 100% gives white ambient; and full bright off from storage hands the cont
 
 ## Editor credit for Lunamix_ (`play.html`, `wispcraft.js`, `index.html`, 2026-12-22)
 
-Lunamix_ (in-game name `th3enforcer`) is credited as the editor and owner of this client on top of
+Lunamix_ is credited as the editor and owner of this client on top of
 the original Eaglercraft, EaglercraftX 1.8, 26.x rewrite and Wispcraft credits, which stay intact:
 
 - `README.md` has a Credits section naming Lunamix_ first and the original authors below.
-- `index.html` shows `Edited by Lunamix_ (th3enforcer)` under the launcher title.
+- `index.html` shows `Edited by Lunamix_` under the launcher title.
 - `wispcraft.js` (Wispcraft settings, About tab) shows the same line above the existing Wispcraft
   paragraph. This is bundle patch 29 in `tools/patch-wispcraft.mjs`.
 - The client title screen shows `Rewritten by ArchMC | Edited by Lunamix_` as its second line, and
-  the in-game Credits screen lists `Edited by Lunamix_ (th3enforcer)` under `Made by ArchMC`.
+  the in-game Credits screen lists `Edited by Lunamix_` under `Made by ArchMC`.
 
 Those two in-game strings live in the compiled TeaVM wasm string pool, an inline
 `eag-inline-wasm-br` payload in `play.html`. The raw data after the pool (version JSON and the
@@ -2038,12 +2038,12 @@ The edited payload is 16,076,572 brotli bytes (was 15,065,690); `play.html` grow
 44,983,489 bytes. Recompressing takes about 4-6 minutes, so this patch is run by hand, not in CI.
 
 Measured in a fresh Chrome window (1280x665, visible window, served from this tree): the launcher
-shows `Edited by Lunamix_ (th3enforcer)` under `EAGLERCRAFT 26.3`; the Wispcraft settings About tab
+shows `Edited by Lunamix_` under `EAGLERCRAFT 26.3`; the Wispcraft settings About tab
 shows the same bold line above the unchanged Wispcraft paragraph; the title screen shows
 `Eaglercraft 26.3 (zeus/master)` and `Rewritten by ArchMC | Edited by Lunamix_` in the bottom-left
 corner, clear of the bottom-right copyright line and of the QoL button; a real click on the
 `Credits` link opens the Credits screen, which lists `Made by ArchMC` and then
-`Edited by Lunamix_ (th3enforcer)` above the unchanged EaglercraftX 1.8 contributors, Mojang lines
+`Edited by Lunamix_` above the unchanged EaglercraftX 1.8 contributors, Mojang lines
 and buttons. `Singleplayer`, `Multiplayer`, `Options...` and `Mods` each open their screen and
 Escape returns to the title; Options -> `Credits & Attribution...` -> `Credits` also reaches the
 Credits screen. The only console output at error level is the same set the published build logs
@@ -2128,7 +2128,7 @@ Measured in a headful Chrome 159 window at 1280x860 (viewport 1266x723) and phon
   after the next load. A 40x40 PNG was refused (`That image is 40×40. A skin must be a 64×64 PNG
   (or a legacy 64×32 PNG).`) with Apply disabled; `legacy64x32.png` loaded with
   `(legacy 64×32 skin completed)`.
-- In-game: title, Options, Mods, Credits (still shows `Edited by Lunamix_ (th3enforcer)`) and the
+- In-game: title, Options, Mods, Credits (still shows `Edited by Lunamix_`) and the
   Multiplayer caution screen opened at desktop; no QoL button over the title credits. The
   Wispcraft About tab shows the inline `java://`/`wss://` chips and the editor credit. The console
   log for the session held only lines already seen from the client: wireframe pipeline/shader
@@ -2142,3 +2142,37 @@ server, no phone-width run of the compiled canvas menus (mouse/touch input sent 
 canvas did not register; those screens are untouched compiled client code; the title screen and
 all HTML overlays were checked at phone width), and no live Mojang sign-in (the relay times out
 for login.microsoftonline.com in this environment, as before).
+
+## Editor credit without a bracketed alias (2026-12-23)
+
+Lunamix asked that the old in-game name in brackets after `Lunamix_` is not shown anywhere. Every
+credit line now reads `Edited by Lunamix_` or names `Lunamix_` as the editor, and the old name is
+removed from the project files (it is called the removed alias below):
+
+- `README.md`: the title line is `Edited by **Lunamix_**.` and the Credits line is
+  `**Editor and owner of this client and repository: Lunamix_.**`.
+- `index.html`: the launcher credit is `<div class="credit">Edited by Lunamix_</div>`.
+- `wispcraft.js` (Wispcraft Settings, About tab): patch 29 in `tools/patch-wispcraft.mjs` writes
+  `<p><strong>Edited by Lunamix_</strong></p>` above the unchanged Wispcraft paragraph. A bundle
+  that still carries the older bracketed line is migrated by matching that line's shape, never by
+  the removed alias text.
+- In-game wasm strings (`tools/patch-credit.mjs`): the Credits screen line is now
+  `\nMade by ArchMC\nEdited by Lunamix_`; the title line stays
+  `Rewritten by %s | Edited by Lunamix_`. The Credits string is 14 bytes shorter, and the same 14
+  bytes are given back as leading indentation spaces to the internal Lua helper (`gl.program`) in
+  the same pool, so the string pool, both data segments and the wasm module keep their exact sizes.
+  `node tools/patch-credit.mjs --check` fails while the Credits line carries the old bracketed
+  shape or the credit is missing. A page already patched with the bracketed line is migrated in
+  place by the same run.
+- The old name is gone from `PATCHES.md`, `tools/patch-credit.mjs`, `tools/patch-wispcraft.mjs`,
+  `test/account-skin-page.test.mjs` and the other credit checks. `test/account-skin-page.test.mjs`
+  now checks that every credit line names only `Lunamix_` and that no bracketed alias follows it.
+- The original credits (lax1dude, ayanami2000, cire3, ArchMC, Wispcraft, MercuryWorkshop, Mojang)
+  and the other words of each credit line stay unchanged.
+
+Measured on `main` (2026-12-23): `node tools/patch-credit.mjs` rewrote the payload from 16,076,572
+to 16,076,165 brotli bytes and gave 14 indentation spaces back to the Lua helper; the decompressed
+wasm is 110,968,969 bytes, validates as a WebAssembly module, and its string pool holds
+`\nMade by ArchMC\nEdited by Lunamix_` and `Rewritten by %s | Edited by Lunamix_` with no trace of
+the removed alias. `node tools/patch-wispcraft.mjs --check` and
+`node tools/patch-credit.mjs --check` exit 0; `node --test` passes.

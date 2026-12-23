@@ -1,6 +1,6 @@
 # Eaglercraft Wispcraft client
 
-Edited by **Lunamix_** .
+Edited by **Lunamix_**.
 
 This repository hosts an Eaglercraft 26.3 client with the Wispcraft bundle, a server picker and
 three client-side shortcuts that act on the game itself (hold `C` for 4x zoom, `G` for full bright,
@@ -23,7 +23,7 @@ the rules for updating both branches.
 
 ## Credits
 
-**Editor and owner of this client and repository: Lunamix_ (in-game name th3enforcer).**
+**Editor and owner of this client and repository: Lunamix_.**
 
 Original work and credits that this client is built on:
 

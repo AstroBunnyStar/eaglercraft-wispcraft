@@ -8,11 +8,16 @@
  * those addresses and corrupt the JSON at boot, so the patch keeps the pool and the wasm byte size
  * exactly the same:
  *
- *   - the Credits screen line "Made by ArchMC" gets a second line, "Edited by Lunamix_ (th3enforcer)";
+ *   - the Credits screen line "Made by ArchMC" gets a second line, "Edited by Lunamix_";
  *   - the title screen line "Rewritten by %s" becomes "Rewritten by %s | Edited by Lunamix_";
- *   - the same number of characters (54) is removed from leading indentation spaces in an internal
- *     Lua helper script (gl.program) that also lives in the pool. Lua ignores indentation, so the
- *     script behaves exactly the same.
+ *   - the difference in length is taken from, or given back to, the leading indentation spaces of
+ *     an internal Lua helper script (gl.program) that also lives in the pool. Lua ignores
+ *     indentation, so the script behaves exactly the same.
+ *
+ * An earlier revision of this patch put a bracketed alias after the editor name in the Credits
+ * line. That alias is removed now: a page carrying the earlier string is migrated in place (the
+ * old string is recognised by its shape, never by the alias text), the shorter Credits line gives
+ * its spare bytes back to the Lua helper's indentation and the pool keeps its exact size.
  *
  * The pool stays the same byte length, both data segments keep their offsets and sizes, and the
  * wasm module keeps its length. The edited wasm is brotli-compressed again and put back into the
@@ -23,7 +28,7 @@
  *   node tools/patch-credit.mjs --check    # verify only, no writes
  *   node tools/patch-credit.mjs --file path/to/play.html
  *
- * Exit codes: 0 patched already / patch applied, 1 --check found the credit missing,
+ * Exit codes: 0 patched already / patch applied, 1 --check found the credit missing or stale,
  *             2 the page or wasm shape is not what this script expects.
  */
 import fs from "node:fs";
@@ -40,9 +45,12 @@ const file = path.resolve(opt("--file", "play.html"));
 const checkOnly = flag("--check");
 
 const MADE_BY_OLD = "\nMade by ArchMC";
-const MADE_BY_NEW = "\nMade by ArchMC\nEdited by Lunamix_ (th3enforcer)";
+const MADE_BY_NEW = "\nMade by ArchMC\nEdited by Lunamix_";
 const REWRITTEN_OLD = "Rewritten by %s";
 const REWRITTEN_NEW = "Rewritten by %s | Edited by Lunamix_";
+/* an earlier revision of this patch put a bracketed alias after the editor name; that alias is
+   removed now and the old string is recognised by this shape only */
+const CREDIT_WITH_ALIAS = /^\nMade by ArchMC\nEdited by Lunamix_ \([^)]*\)$/;
 const BALLAST_HEAD = "local gl = gl\nfunction gl.program(";
 const BASE64_LINE = 262144;
 /* brotli settings for the edited payload: quality 11, 4 MiB window, text mode (the fastest of the
@@ -174,9 +182,12 @@ const entries = [];
 }
 const textOf = (e) => pool.subarray(e.dataAt, e.dataAt + e.byteLen).toString("utf8");
 const matches = (pred) => entries.filter((e) => pred(textOf(e)));
+const normalizeIndent = (text) => text.split("\n").map((line) => line.replace(/^ +/, "")).join("\n");
 
-const hasNew = matches((t) => t === MADE_BY_NEW).length === 1 && matches((t) => t === REWRITTEN_NEW).length === 1;
-if (hasNew) {
+const legacyCredit = matches((t) => CREDIT_WITH_ALIAS.test(t));
+const madeByDone = matches((t) => t === MADE_BY_NEW).length === 1;
+const rewrittenDone = matches((t) => t === REWRITTEN_NEW).length === 1;
+if (madeByDone && rewrittenDone && legacyCredit.length === 0) {
   lines.push("[ok]   the title screen and the Credits screen carry the Lunamix_ credit");
   for (const line of lines) console.log(line);
   if (checkOnly) console.log(`\n[check] ${path.basename(file)} carries the editor credit.`);
@@ -184,40 +195,66 @@ if (hasNew) {
   process.exit(0);
 }
 if (checkOnly) {
-  console.log("[missing] the Lunamix_ credit is not in this wasm string pool; run tools/patch-credit.mjs");
+  console.log(
+    legacyCredit.length
+      ? "[missing] the Credits line still carries the removed alias; run tools/patch-credit.mjs"
+      : "[missing] the Lunamix_ credit is not in this wasm string pool; run tools/patch-credit.mjs",
+  );
   process.exit(1);
 }
 
-const madeBy = matches((t) => t === MADE_BY_OLD);
-const rewritten = matches((t) => t === REWRITTEN_OLD);
+/* one entry per credit string, whichever revision it is in now */
+const madeBy = entries.filter((e) => {
+  const t = textOf(e);
+  return t === MADE_BY_OLD || t === MADE_BY_NEW || CREDIT_WITH_ALIAS.test(t);
+});
+const rewritten = entries.filter((e) => {
+  const t = textOf(e);
+  return t === REWRITTEN_OLD || t === REWRITTEN_NEW;
+});
 const ballast = matches((t) => t.startsWith(BALLAST_HEAD));
-if (madeBy.length !== 1) fail(`expected one "Made by ArchMC" string, found ${madeBy.length}`);
+if (madeBy.length !== 1) fail(`expected one Credits screen credit string, found ${madeBy.length}`);
 if (rewritten.length !== 1) fail(`expected one "Rewritten by %s" string, found ${rewritten.length}`);
 if (ballast.length !== 1) fail(`expected one Lua gl.program helper string, found ${ballast.length}`);
 
-const delta =
-  (Buffer.byteLength(MADE_BY_NEW, "utf8") - madeBy[0].byteLen) +
-  (Buffer.byteLength(REWRITTEN_NEW, "utf8") - rewritten[0].byteLen);
-const ballastText = textOf(ballast[0]);
-let removed = 0;
-const trimmedBallast = ballastText
-  .split("\n")
-  .map((line) => {
-    let k = 0;
-    while (k < line.length && line[k] === " " && removed < delta) { k++; removed++; }
-    return line.slice(k);
-  })
-  .join("\n");
-if (removed !== delta) fail(`the Lua helper cannot give back ${delta} indentation spaces (only ${removed})`);
-if (trimmedBallast.replace(/\n +/g, "\n") !== ballastText.replace(/\n +/g, "\n")) {
-  fail("trimming the Lua helper would change more than leading indentation");
+const edits = new Map();
+let delta = 0;
+if (textOf(madeBy[0]) !== MADE_BY_NEW) {
+  edits.set(madeBy[0].i, MADE_BY_NEW);
+  delta += Buffer.byteLength(MADE_BY_NEW, "utf8") - madeBy[0].byteLen;
+}
+if (textOf(rewritten[0]) !== REWRITTEN_NEW) {
+  edits.set(rewritten[0].i, REWRITTEN_NEW);
+  delta += Buffer.byteLength(REWRITTEN_NEW, "utf8") - rewritten[0].byteLen;
+}
+if (!edits.size && legacyCredit.length) {
+  /* the legacy string was counted as madeBy above, so this cannot happen unless the pool holds
+     more than one copy; stop rather than write a half-patched pool */
+  fail("the Credits credit is in an unexpected state");
 }
 
-const edits = new Map([
-  [ballast[0].i, trimmedBallast],
-  [madeBy[0].i, MADE_BY_NEW],
-  [rewritten[0].i, REWRITTEN_NEW],
-]);
+const ballastText = textOf(ballast[0]);
+let adjustedBallast = ballastText;
+if (delta > 0) {
+  let removed = 0;
+  adjustedBallast = ballastText
+    .split("\n")
+    .map((line) => {
+      let k = 0;
+      while (k < line.length && line[k] === " " && removed < delta) { k++; removed++; }
+      return line.slice(k);
+    })
+    .join("\n");
+  if (removed !== delta) fail(`the Lua helper cannot give back ${delta} indentation spaces (only ${removed})`);
+} else if (delta < 0) {
+  /* shorter credit lines: give the spare bytes back to the Lua helper as leading indentation */
+  adjustedBallast = " ".repeat(-delta) + ballastText;
+}
+if (normalizeIndent(adjustedBallast) !== normalizeIndent(ballastText)) {
+  fail("adjusting the Lua helper would change more than leading indentation");
+}
+if (adjustedBallast !== ballastText) edits.set(ballast[0].i, adjustedBallast);
+
 const parts = [];
 let last = 0;
 for (const e of entries.filter((x) => edits.has(x.i))) {
@@ -252,7 +289,7 @@ if (!blockRe.test(newHtml)) fail("rebuilt page does not match the payload shape"
 fs.writeFileSync(file, newHtml);
 lines.push(`[fix]  title line: ${JSON.stringify(REWRITTEN_NEW)}`);
 lines.push(`[fix]  Credits line: ${JSON.stringify(MADE_BY_NEW)}`);
-lines.push(`[fix]  took ${delta} indentation spaces from the internal Lua helper (the pool size is unchanged)`);
+lines.push(`[fix]  adjusted the internal Lua helper indentation by ${-delta} spaces (the pool size is unchanged)`);
 lines.push(`[fix]  wasm payload ${oldSize} -> ${newBr.length} brotli bytes`);
 for (const line of lines) console.log(line);
 console.log(`\n[done] wrote ${file} (${newHtml.length} chars)`);
