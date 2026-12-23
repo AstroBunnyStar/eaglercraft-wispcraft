@@ -151,13 +151,24 @@ test("one Settings tab carries the account controls and the Skin column side by 
   assert.ok(!/<iframe/i.test(js), "no frame embeds a separate skin page");
 });
 
-test("the sign-in flow and the editor credit stay as they were", () => {
+test("the sign-in flow stays as it was and the About credit names only Lunamix_", () => {
   assert.ok(js.includes("Scan QR Code or click"), "device-code sentence kept");
   assert.ok(js.includes('<input id="auth_code" class="input inline-code" type="text" readonly value="${A.code}" />'));
   assert.ok(js.includes('id="mslink"'), "Microsoft sign-in link kept");
   assert.ok(js.includes("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode"), "device-code endpoint kept");
   assert.ok(js.includes("wispcraft_accounts"), "account store kept");
-  assert.ok(js.includes("<p><strong>Edited by Lunamix_ (th3enforcer)</strong></p>"), "About credit unchanged");
+  assert.ok(js.includes("<p><strong>Edited by Lunamix_</strong></p>"), "About credit names only Lunamix_");
+});
+
+test("every credit line names Lunamix_ without a bracketed alias", () => {
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  for (const [name, text] of [["README.md", readme], ["index.html", launcher], ["wispcraft.js", js]]) {
+    assert.ok(!/Lunamix_\s*\(/.test(text), `${name}: no bracketed alias after Lunamix_`);
+  }
+  assert.ok(launcher.includes('<div class="credit">Edited by Lunamix_</div>'), "launcher credit line");
+  assert.ok(js.includes("<p><strong>Edited by Lunamix_</strong></p>"), "About tab credit line");
+  assert.ok(readme.includes("Edited by **Lunamix_**."), "README title credit line");
+  assert.ok(readme.includes("**Editor and owner of this client and repository: Lunamix_.**"), "README editor line");
 });
 
 test("About tab reads as text and the panel spells occurred", () => {

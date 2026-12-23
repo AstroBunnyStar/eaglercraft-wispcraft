@@ -40,8 +40,8 @@
  *      refuses localStorage does not take the game page down with it.
  *  28. Account restore hook - the boot sign-in is published as `__restoreAccount`, so the storage
  *      shim can apply the account list once its IndexedDB copy has been read back.
- *  29. Editor credit - the About tab names Lunamix_ (th3enforcer) as the editor of this client, on
- *      top of the existing Wispcraft credits.
+ *  29. Editor credit - the About tab names Lunamix_ as the editor of this client, on top of the
+ *      existing Wispcraft credits.
  *  30. About tab text - java:// and wss:// are inline code chips again instead of input boxes in the
  *      middle of the sentence, and the two sentences read normally.
  *  31. Sign-in line - the device code is a compact inline field and the account status wraps instead
@@ -1909,10 +1909,18 @@ if (js.includes(RESTORE_NEW)) {
    credits stay intact. The anchor is required: without it the tab would silently lose the credit. */
 const ABOUT_OLD =
   'id="about">\\n                <div class="setting">\\n                  <p>Wispcraft uses the ';
+const ABOUT_CREDIT = '<p><strong>Edited by Lunamix_</strong></p>';
+const ABOUT_CREDIT_LEGACY = /<p><strong>Edited by Lunamix_ \([^)]*\)<\/strong><\/p>/;
 const ABOUT_NEW =
-  'id="about">\\n                <div class="setting">\\n                  <p><strong>Edited by Lunamix_ (th3enforcer)</strong></p>\\n                  <p>Wispcraft uses the ';
+  'id="about">\\n                <div class="setting">\\n                  ' + ABOUT_CREDIT + '\\n                  <p>Wispcraft uses the ';
 if (js.includes(ABOUT_NEW)) {
   lines.push("[ok]   the About tab credits the editor");
+} else if (ABOUT_CREDIT_LEGACY.test(js)) {
+  /* an earlier revision put a bracketed alias after the editor name; that alias is removed now,
+     and the old line is recognised by its shape only, never by the alias text */
+  js = js.replace(ABOUT_CREDIT_LEGACY, ABOUT_CREDIT);
+  changed++;
+  lines.push("[fix]  the About tab credit no longer carries the removed alias");
 } else if (!js.includes(ABOUT_OLD)) {
   fatal = "editor credit patch: the About tab was not in the expected shape";
 } else {
