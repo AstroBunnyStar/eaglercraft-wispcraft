@@ -2010,3 +2010,44 @@ uniform buffer (as `Float32Array`, a sub-range, `bufferData`, and the `Int8Array
 sends) is rewritten; a projection-sized block, an offset upload, a non-uniform target and another
 size are left alone; the padding words pass through; 50% gives the midpoint blend; 0% leaves the
 block; 100% gives white ambient; and full bright off from storage hands the context back untouched.
+
+## Editor credit for Lunamix_ (`play.html`, `wispcraft.js`, `index.html`, 2026-12-22)
+
+Lunamix_ (in-game name `th3enforcer`) is credited as the editor and owner of this client on top of
+the original Eaglercraft, EaglercraftX 1.8, 26.x rewrite and Wispcraft credits, which stay intact:
+
+- `README.md` has a Credits section naming Lunamix_ first and the original authors below.
+- `index.html` shows `Edited by Lunamix_ (th3enforcer)` under the launcher title.
+- `wispcraft.js` (Wispcraft settings, About tab) shows the same line above the existing Wispcraft
+  paragraph. This is bundle patch 29 in `tools/patch-wispcraft.mjs`.
+- The client title screen shows `Rewritten by ArchMC | Edited by Lunamix_` as its second line, and
+  the in-game Credits screen lists `Edited by Lunamix_ (th3enforcer)` under `Made by ArchMC`.
+
+Those two in-game strings live in the compiled TeaVM wasm string pool, an inline
+`eag-inline-wasm-br` payload in `play.html`. The raw data after the pool (version JSON and the
+en_US language JSON) is addressed by absolute memory offset in the wasm code, so changing a
+string's length alone corrupts it at boot (`Game version information is corrupt`).
+`tools/patch-credit.mjs` keeps every byte size identical: it lengthens the two credit strings by 54
+characters in total and removes 54 leading indentation spaces from an internal Lua helper script
+(`gl.program`) that also lives in the pool; Lua ignores indentation, so the helper behaves the same.
+The pool, both data segments and the wasm module keep their exact sizes and addresses; only the
+brotli payload and its `data-size` are replaced (base64 wrapped at 262,144 characters per line as
+before). `node tools/patch-credit.mjs --check` verifies the credit and runs in `verify.yml`.
+
+The edited payload is 16,076,572 brotli bytes (was 15,065,690); `play.html` grows from 43,635,640 to
+44,983,489 bytes. Recompressing takes about 4-6 minutes, so this patch is run by hand, not in CI.
+
+Measured in a fresh Chrome window (1280x665, visible window, served from this tree): the launcher
+shows `Edited by Lunamix_ (th3enforcer)` under `EAGLERCRAFT 26.3`; the Wispcraft settings About tab
+shows the same bold line above the unchanged Wispcraft paragraph; the title screen shows
+`Eaglercraft 26.3 (zeus/master)` and `Rewritten by ArchMC | Edited by Lunamix_` in the bottom-left
+corner, clear of the bottom-right copyright line and of the QoL button; a real click on the
+`Credits` link opens the Credits screen, which lists `Made by ArchMC` and then
+`Edited by Lunamix_ (th3enforcer)` above the unchanged EaglercraftX 1.8 contributors, Mojang lines
+and buttons. `Singleplayer`, `Multiplayer`, `Options...` and `Mods` each open their screen and
+Escape returns to the title; Options -> `Credits & Attribution...` -> `Credits` also reaches the
+Credits screen. The only console output at error level is the same set the published build logs
+(wireframe pipeline unsupported by the device, its optional-shader warning, the empty menu music
+event, and - after opening Singleplayer - the integrated-server worker's failed `assets.epk`
+download); the published unpatched build logs the same lines in this browser, so they predate this
+change. Not measured: a full singleplayer world load on the patched payload, and other languages.

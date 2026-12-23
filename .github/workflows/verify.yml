@@ -33,6 +33,7 @@ jobs:
           node --check tools/probe-relay.mjs
           node --check tools/walk-picker.mjs
           node --check tools/patch-play-srv-hook.mjs
+          node --check tools/patch-credit.mjs
           node --check tools/sync-diagnose.mjs
 
       # index.html is the launcher, play.html is what it hands the tab to, and diagnose.html is the
@@ -61,6 +62,11 @@ jobs:
       # a rebuilt page silently drops this local edit, and a join then times out at the relay
       - name: The page carries the join srv hook
         run: node tools/patch-play-srv-hook.mjs --check
+
+      # the client title screen and Credits screen carry the editor credit; a rebuilt wasm payload
+      # would silently drop it
+      - name: The client carries the editor credit
+        run: node tools/patch-credit.mjs --check
 
   # The suite is the part that follows the runtime: it runs on every Node the client claims to
   # support, and `node --test` has to stay argument-free (Node 24 rejects a directory argument).

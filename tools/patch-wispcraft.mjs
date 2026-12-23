@@ -40,6 +40,8 @@
  *      refuses localStorage does not take the game page down with it.
  *  28. Account restore hook - the boot sign-in is published as `__restoreAccount`, so the storage
  *      shim can apply the account list once its IndexedDB copy has been read back.
+ *  29. Editor credit - the About tab names Lunamix_ (th3enforcer) as the editor of this client, on
+ *      top of the existing Wispcraft credits.
  * 7 before 4/5/6 because it rewrites the line patch 3 leaves behind; the numbers otherwise follow
  * the order they were added to the launcher, not the order they run.
  *
@@ -1892,6 +1894,24 @@ if (js.includes(RESTORE_NEW)) {
   js = js.split(RESTORE_OLD).join(RESTORE_NEW);
   changed++;
   lines.push("[fix]  the boot account restore is published as __restoreAccount");
+}
+
+// ---------------------------------------------------------------- patch 29: editor credit
+/* The Wispcraft settings dialog has an About tab whose text lives in this bundle's HTML template.
+   The credit is inserted as its own line above the existing Wispcraft paragraph, so the original
+   credits stay intact. The anchor is required: without it the tab would silently lose the credit. */
+const ABOUT_OLD =
+  'id="about">\\n                <div class="setting">\\n                  <p>Wispcraft uses the ';
+const ABOUT_NEW =
+  'id="about">\\n                <div class="setting">\\n                  <p><strong>Edited by Lunamix_ (th3enforcer)</strong></p>\\n                  <p>Wispcraft uses the ';
+if (js.includes(ABOUT_NEW)) {
+  lines.push("[ok]   the About tab credits the editor");
+} else if (!js.includes(ABOUT_OLD)) {
+  fatal = "editor credit patch: the About tab was not in the expected shape";
+} else {
+  js = js.split(ABOUT_OLD).join(ABOUT_NEW);
+  changed++;
+  lines.push("[fix]  the About tab credits the editor");
 }
 
 // ---------------------------------------------------------------- validate before writing
