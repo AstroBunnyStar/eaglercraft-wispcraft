@@ -12,6 +12,7 @@ an eaglercraft 26.3 client with wispcraft bundled in, that i edited and host on 
 - **the client:** eaglercraft 26.3 on `play.html`. if the launcher isn't your thing, that page is the game.
 - **wisp and skin settings:** the Edit Profile panel (the Edit Profile icon on the title screen) holds the Wisp relay, your microsoft account controls and skin upload, preview and apply, all on one page. there is no separate wisp settings entry and no separate client settings panel.
 - **in-game shortcuts:** hold `C` for 4x zoom, `G` for full bright, `R` to toggle sprint. these act on the game itself.
+- **phones and touch:** touch devices get the client's own on-screen touch controls (movement pad, tap to break and place, jump/sneak buttons, chat and the game menu). the page runs in portrait or landscape, keeps the game inside the safe area of a notched phone and fits the Edit Profile panel to the screen. desktop browsers get no touch controls.
 - **server picker:** the launcher can list servers and write the one you pick into `servers.dat`, so a join works without hand-editing an entry.
 - **diagnose page:** `diagnose.html` is a small check page for when a school network or browser gives you grief.
 

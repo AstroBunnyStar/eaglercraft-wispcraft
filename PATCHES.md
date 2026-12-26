@@ -2217,3 +2217,37 @@ Checked on `main` (2026-12-26): `node tools/patch-edit-profile.mjs --check`,
 `node --test` pass. In the browser the title-screen Edit Profile icon opens the Edit Profile
 screen and the panel shows the Wisp Server field, the Microsoft accounts controls, the Skin
 column and the About credit.
+
+## Mobile browsers: phone fit and touch controls (`play.html`, 2026-12-26)
+
+The client already compiles its own on-screen touch controls (the `TouchControls26` GUI, the
+`eaglerTouchControls` option, `touchstart`/`touchmove`/`touchend` handlers). Two page-level things
+still stopped a phone from using them, and both are fixed in `play.html`:
+
+- **No forced rotate screen.** The page drew a full-screen "Rotate your device" overlay for a
+  coarse pointer in portrait (`#rotate_device`, CSS and markup), which covered the whole client
+  until the phone was turned sideways. The overlay and its rule are removed, so the client reaches
+  the title screen and its menus in portrait as well as landscape.
+- **Safe-area and dynamic-viewport fit.** `#game_frame` is now fixed with the four
+  `env(safe-area-inset-*)` insets (top, right, bottom, left) and `width/height: auto`, so the
+  client renders inside the usable screen instead of under the notch, rounded corners or home bar;
+  the client resize code follows the frame size (canvas backing stays `rect * devicePixelRatio`).
+  A `100dvh` rule follows the browser's dynamic viewport height, and for screens 700 px wide or
+  less the Wispcraft Edit Profile panel is sized to the dynamic viewport inside the safe area and
+  still scrolls. On desktop every safe-area inset is 0, so the frame is the same full window as
+  before and nothing changes.
+- Touch controls stay the client's own: it decides with `navigator.maxTouchPoints > 0` and
+  `(pointer: coarse)`, with `?touch=1` / `?touch=0` overrides, so a desktop browser gets none. The
+  existing `wispcraft-edit-profile` tap path (title screen Edit Profile icon) is unchanged.
+- `test/mobile-viewport-touch.test.mjs` is new: it checks the fit rules, that the rotate overlay
+  is gone, that desktop falls back to inset 0, that the wasm still carries the touch controls GUI,
+  option and touch event handlers, and it runs the client's own touch-detection helper against
+  desktop, phone and `?touch=1` / `?touch=0` inputs.
+
+Checked on `main` (2026-12-26) in headless Chrome with mobile emulation (390x844, DPR 3, touch,
+iPhone user agent, `?touch=1`): the page boots to the client at 1170x2532 backing for a 390x844
+rect, there is no rotate overlay, the Edit Profile panel fits 376x830 with scrolling, and the
+menu flow (Edit Profile, Default Username, title screen, Multiplayer warning) fits the phone in
+portrait. Landscape 844x390 was checked too. Joining a world could not be checked in that
+environment because the integrated server worker fails to download `assets.epk` (also on the
+live site before this change); the in-game touch controls still need a real phone test.
