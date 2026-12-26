@@ -10,6 +10,24 @@
   html, body { overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   body { -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
   #game_frame, #game_frame canvas { touch-action: none; }
+  /* Performance mode button and panel (see the wispcraft-perf script). */
+  #wispcraft_perf_btn { position: fixed; left: 8px; top: 8px; z-index: 2140000000; padding: 3px 8px;
+    font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #cfe3c6;
+    background: rgba(8,12,8,.72); border: 1px solid #33501f; border-radius: 4px; cursor: pointer;
+    user-select: none; -webkit-user-select: none; opacity: .72; }
+  #wispcraft_perf_btn:hover, #wispcraft_perf_btn:focus { opacity: 1; }
+  #wispcraft_perf_panel { position: fixed; left: 8px; top: 38px; z-index: 2140000001; width: min(360px, calc(100vw - 16px));
+    max-height: calc(100vh - 46px); max-height: calc(100dvh - 46px); overflow: auto; box-sizing: border-box;
+    padding: 10px 12px; font: 12px/1.5 system-ui, sans-serif; color: #e6efe3; background: rgba(12,18,12,.96);
+    border: 1px solid #3d5c26; border-radius: 6px; }
+  #wispcraft_perf_panel .wp_head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 14px; }
+  #wispcraft_perf_panel .wp_close { background: transparent; border: 0; color: #cfe3c6; font-size: 16px; cursor: pointer; padding: 0 4px; }
+  #wispcraft_perf_panel .wp_modes { display: flex; gap: 6px; margin-bottom: 8px; }
+  #wispcraft_perf_panel button { padding: 4px 10px; font: inherit; color: #e6efe3; background: #1d2b18;
+    border: 1px solid #3d5c26; border-radius: 4px; cursor: pointer; }
+  #wispcraft_perf_panel .wp_modes button[aria-pressed="true"] { background: #3c6b26; border-color: #7fe04a; color: #fff; }
+  #wispcraft_perf_panel .wp_status { white-space: pre-wrap; word-break: break-word; margin-bottom: 8px; color: #cfe3c6; }
+  #wispcraft_perf_panel .wp_reload { display: flex; gap: 6px; }
   /* Phone fit, both orientations: the game frame sits inside the screen's safe area (notch,
      rounded corners, home bar) and keeps its own size, so the client renders into that area
      and no HUD element or touch control is cut off. On a desktop every safe-area inset is 0
@@ -4146,11 +4164,19 @@ Z12aSGrXHoYwXux247w3UelvBftWMZo0Wlbr3iVBUh8E3CfkL+41ZHFc3Qbaqn8YqSFHaWIH21A2KQEL
 						};
 						try { console.warn("[shell] recovered visible main-thread stall: "
 							+ Math.round(delayed) + " ms"); } catch (e) {}
+						save();
 					}
-					save();
+					// A heartbeat once every 15 s keeps the crash record fresh without a
+					// stringify + localStorage write behind the canvas every 2 s.
+					if (now - lastJournalSave >= 15000) {
+						lastJournalSave = now;
+						save();
+					}
 				}, 2000);
+				var lastJournalSave = lastMainPulse;
 				document.addEventListener("visibilitychange", function () {
 					lastMainPulse = performance.now();
+					save();
 				});
 				save();
 
@@ -4340,6 +4366,423 @@ Z12aSGrXHoYwXux247w3UelvBftWMZo0Wlbr3iVBUh8E3CfkL+41ZHFc3Qbaqn8YqSFHaWIH21A2KQEL
 					+ " MB / " + (total / mb).toFixed(1) + " MB");
 			};
 		})();
+	</script>
+	<script id="wispcraft-perf">
+/* Performance mode. The client keeps its own options in localStorage under _eaglercraftX.g
+   (gzip + base64). This page can read and rewrite that record before the client boots, so a
+   weak device (phone, low memory, software GPU, or a last run under 24 FPS) starts with lower
+   settings, and every auto run caps maxFps at the measured display rate. The choice is stored
+   in wispcraft_perf_mode ("auto", "low", "full"); the first values it changes are kept in
+   wispcraft_perf_backup so Full or Reset can put them back. A small "Performance" panel on
+   the page shows the mode and this device, and offers the three modes and Reset. Nothing
+   here touches the game's simulation, network packets or the server anti-cheat. */
+(function () {
+  "use strict";
+  var MODE_KEY = "wispcraft_perf_mode";
+  var BACKUP_KEY = "wispcraft_perf_backup";
+  var STATS_KEY = "wispcraft_perf_stats";
+  var SETTINGS_KEY = "_eaglercraftX.g";
+  var state = {
+    mode: "auto", effective: "auto", supported: false, changes: null, reloadNeeded: false,
+    profile: null, refresh: 0, lastFps: 0
+  };
+  function readMode() {
+    try { var m = localStorage.getItem(MODE_KEY); if (m === "low" || m === "full" || m === "auto") return m; } catch (e) {}
+    return "auto";
+  }
+  function readBackup() {
+    try { var b = JSON.parse(localStorage.getItem(BACKUP_KEY) || "null"); return b && b.b64 && b.changes ? b : null; } catch (e) { return null; }
+  }
+  function clearBackup() { try { localStorage.removeItem(BACKUP_KEY); } catch (e) {} }
+  function parseLines(text) { return String(text).split("\n"); }
+  function getValue(lines, key) {
+    var prefix = key + ":";
+    for (var i = 0; i < lines.length; ++i) if (lines[i].indexOf(prefix) === 0) return lines[i].slice(prefix.length);
+    return undefined;
+  }
+  function setValue(lines, key, value) {
+    var prefix = key + ":", line = prefix + value, found = false;
+    for (var i = 0; i < lines.length; ++i) if (lines[i].indexOf(prefix) === 0) { lines[i] = line; found = true; }
+    return found;
+  }
+  function lowerNumber(lines, key, cap, changes) {
+    var cur = getValue(lines, key), n = Number(cur);
+    if (cur === undefined || cur === "" || !isFinite(n) || n <= cap) return;
+    setValue(lines, key, String(cap));
+    changes[key] = { from: String(cur), to: String(cap) };
+  }
+  function forceValue(lines, key, value, changes) {
+    var cur = getValue(lines, key);
+    if (cur === undefined || cur === value) return;
+    setValue(lines, key, value);
+    changes[key] = { from: String(cur), to: String(value) };
+  }
+  function applyLow(lines, changes, mobile) {
+    lowerNumber(lines, "renderDistance", 2, changes);
+    lowerNumber(lines, "simulationDistance", 4, changes);
+    lowerNumber(lines, "maxFps", mobile ? 30 : 60, changes);
+    lowerNumber(lines, "mipmapLevels", 0, changes);
+    lowerNumber(lines, "cloudRange", 16, changes);
+    lowerNumber(lines, "weatherRadius", 3, changes);
+    lowerNumber(lines, "glDebugVerbosity", 0, changes);
+    lowerNumber(lines, "biomeBlendRadius", 0, changes);
+    lowerNumber(lines, "entityDistanceScaling", 0.5, changes);
+    /* A named graphics preset rewrites the video options it owns when the client loads,
+       so lowered values stick only under the custom preset. */
+    forceValue(lines, "graphicsPreset", '"custom"', changes);
+    forceValue(lines, "ao", "false", changes);
+    forceValue(lines, "enableVsync", "true", changes);
+    var part = getValue(lines, "particles");
+    if (part !== undefined && part !== "" && Number(part) < 2) forceValue(lines, "particles", "2", changes);
+    lowerNumber(lines, "prioritizeChunkUpdates", 0, changes);
+  }
+  function applyDisplayCap(lines, changes, refresh) {
+    if (!(refresh >= 30)) return;
+    var cur = getValue(lines, "maxFps"), n = Number(cur);
+    if (cur === undefined || cur === "" || !isFinite(n) || n <= refresh) return;
+    setValue(lines, "maxFps", String(refresh));
+    changes.maxFps = { from: String(cur), to: String(refresh) };
+  }
+  function mergeChanges(oldChanges, nowChanges) {
+    var out = {}, k;
+    for (k in oldChanges) if (Object.prototype.hasOwnProperty.call(oldChanges, k)) out[k] = oldChanges[k];
+    for (k in nowChanges) if (Object.prototype.hasOwnProperty.call(nowChanges, k)) {
+      out[k] = { from: out[k] ? out[k].from : nowChanges[k].from, to: nowChanges[k].to };
+    }
+    return out;
+  }
+  function restoreFromChanges(lines, changes) {
+    var touched = false;
+    for (var key in changes) {
+      if (!Object.prototype.hasOwnProperty.call(changes, key)) continue;
+      var cur = getValue(lines, key);
+      if (cur !== undefined && String(cur) === String(changes[key].to)) {
+        setValue(lines, key, String(changes[key].from));
+        touched = true;
+      }
+    }
+    return touched;
+  }
+  function b64ToBytes(b64) {
+    var bin = atob(b64), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; ++i) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function bytesToB64(bytes) {
+    var s = "";
+    for (var i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function gunzipText(b64) {
+    var bytes = b64ToBytes(b64);
+    return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  }
+  function gzipB64(text) {
+    var stream = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"));
+    return new Response(stream).arrayBuffer().then(function (buf) { return bytesToB64(new Uint8Array(buf)); });
+  }
+  function canRewrite() {
+    return typeof DecompressionStream === "function" && typeof CompressionStream === "function"
+      && typeof Response === "function" && typeof Blob === "function";
+  }
+  function detect() {
+    var nav = navigator || {}, ua = String(nav.userAgent || "");
+    var touch = Number(nav.maxTouchPoints) || 0, coarse = false;
+    try { coarse = !!(window.matchMedia && matchMedia("(pointer: coarse)").matches); } catch (e) {}
+    var mobile = /iPhone|iPad|iPod|Android|Mobi/i.test(ua) || (touch > 0 && coarse);
+    var memory = Number(nav.deviceMemory) || 0;
+    var cores = Number(nav.hardwareConcurrency) || 0;
+    var software = false, gpu = "";
+    try {
+      var c = document.createElement("canvas");
+      var gl = c.getContext("webgl2") || c.getContext("webgl");
+      if (gl) {
+        var ext = gl.getExtension("WEBGL_debug_renderer_info");
+        gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || "") : String(gl.getParameter(gl.RENDERER) || "");
+        software = /SwiftShader|llvmpipe|Software|softpipe/i.test(gpu);
+        var lose = gl.getExtension("WEBGL_lose_context");
+        if (lose) lose.loseContext();
+      }
+    } catch (e) {}
+    var lowMemory = (memory > 0 && memory <= 4) || (cores > 0 && cores <= 2);
+    var last = 0;
+    try { var s = JSON.parse(localStorage.getItem(STATS_KEY) || "null"); if (s && s.fps) last = Number(s.fps) || 0; } catch (e) {}
+    var weak = mobile || lowMemory || software || (last > 0 && last < 24);
+    return { mobile: mobile, lowMemory: lowMemory, software: software, gpu: gpu, cores: cores, memory: memory, weak: weak, lastFps: last };
+  }
+  function measureRefresh() {
+    return new Promise(function (resolve) {
+      var r = window.requestAnimationFrame;
+      if (typeof r !== "function") { resolve(0); return; }
+      var times = [], start = performance.now(), done = false, last = 0;
+      function finish() {
+        if (done) return;
+        done = true;
+        if (times.length < 3) { resolve(0); return; }
+        times.sort(function (a, b) { return a - b; });
+        var d = times[Math.floor(times.length / 2)];
+        var hz = d > 0 ? 1000 / d : 0;
+        resolve(hz >= 20 && hz <= 360 ? Math.round(hz) : 0);
+      }
+      function step(t) {
+        if (done) return;
+        if (last) times.push(t - last);
+        last = t;
+        if (times.length >= 8 || t - start > 600) finish(); else r.call(window, step);
+      }
+      r.call(window, function (t) { last = t; r.call(window, step); });
+      setTimeout(finish, 1000);
+    });
+  }
+  function seed(profile, refresh) {
+    if (!canRewrite()) return Promise.resolve({ effective: state.mode, supported: false });
+    var stored = null;
+    try { stored = localStorage.getItem(SETTINGS_KEY); } catch (e) {}
+    if (!stored) return Promise.resolve({ effective: state.mode, supported: true });
+    return gunzipText(stored).then(function (text) {
+      var lines = parseLines(text);
+      if (state.mode === "full") {
+        var old = readBackup();
+        if (old && restoreFromChanges(lines, old.changes)) {
+          return gzipB64(lines.join("\n")).then(function (b64) {
+            try { localStorage.setItem(SETTINGS_KEY, b64); } catch (e) {}
+            clearBackup();
+            return { effective: "full", restored: true, supported: true };
+          });
+        }
+        return { effective: "full", supported: true };
+      }
+      var wantLow = state.mode === "low" || (state.mode === "auto" && profile.weak);
+      var changes = {};
+      if (wantLow) applyLow(lines, changes, profile.mobile);
+      if (state.mode === "auto") applyDisplayCap(lines, changes, refresh);
+      if (!Object.keys(changes).length) return { effective: wantLow ? "low" : state.mode, supported: true };
+      var backup = readBackup();
+      var backupOut = { b64: backup ? backup.b64 : stored, changes: mergeChanges(backup ? backup.changes : {}, changes) };
+      return gzipB64(lines.join("\n")).then(function (b64) {
+        try {
+          localStorage.setItem(SETTINGS_KEY, b64);
+          localStorage.setItem(BACKUP_KEY, JSON.stringify(backupOut));
+        } catch (e) {}
+        return { effective: wantLow ? "low" : state.mode, changes: changes, supported: true };
+      });
+    });
+  }
+  function restoreAndWrite() {
+    if (!canRewrite()) return Promise.resolve(false);
+    var backup = readBackup();
+    if (!backup) return Promise.resolve(false);
+    var stored = null;
+    try { stored = localStorage.getItem(SETTINGS_KEY); } catch (e) {}
+    if (!stored) return Promise.resolve(false);
+    return gunzipText(stored).then(function (text) {
+      var lines = parseLines(text);
+      if (!restoreFromChanges(lines, backup.changes)) return false;
+      return gzipB64(lines.join("\n")).then(function (b64) {
+        try { localStorage.setItem(SETTINGS_KEY, b64); } catch (e) {}
+        clearBackup();
+        return true;
+      });
+    });
+  }
+  var monitorStarted = false;
+  function startMonitor() {
+    if (monitorStarted) return;
+    monitorStarted = true;
+    var r = window.requestAnimationFrame;
+    if (typeof r !== "function") return;
+    var win = [], last = 0, lastSave = performance.now();
+    function tick(t) {
+      r.call(window, tick);
+      if (document.hidden) { last = 0; return; }
+      if (last) { var d = t - last; if (d > 0 && d < 2000) win.push(d); }
+      last = t;
+      if (win.length > 240) win.shift();
+      if (win.length >= 30 && t - lastSave > 10000 && window.__eaglerGameReady === true) {
+        var sum = 0;
+        for (var i = 0; i < win.length; ++i) sum += win[i];
+        var fps = Math.round(1000 * win.length / sum);
+        state.lastFps = fps;
+        lastSave = t;
+        if (state.mode === "auto") {
+          try { localStorage.setItem(STATS_KEY, JSON.stringify({ fps: fps, at: Date.now() })); } catch (e) {}
+        }
+        updateStatus();
+      }
+    }
+    r.call(window, tick);
+  }
+  var statusEl = null, panelEl = null, btnEl = null, reloadRow = null;
+  function profileText() {
+    var p = state.profile;
+    if (!p) return "";
+    var bits = [p.mobile ? "phone or tablet" : "computer"];
+    if (p.memory > 0) bits.push(p.memory + " GB RAM");
+    if (p.cores > 0) bits.push(p.cores + " cores");
+    if (p.gpu) bits.push("GPU: " + p.gpu.slice(0, 48) + (p.software ? " (software)" : ""));
+    if (state.refresh > 0) bits.push("display " + state.refresh + " Hz");
+    if (state.lastFps > 0 || (p.lastFps > 0)) bits.push("last FPS " + (state.lastFps || p.lastFps));
+    return bits.join(" | ");
+  }
+  function updateStatus() {
+    if (!statusEl) return;
+    var modeName = state.mode === "auto" ? "Auto" : state.mode === "low" ? "Low" : "Full";
+    var eff = state.effective === "low" ? "low settings active" : "client settings kept";
+    var lines = ["Mode: " + modeName + " (" + eff + ")"];
+    if (state.mode === "auto" && state.profile && state.profile.weak) lines.push("Weak device detected; settings and FPS cap are lowered.");
+    var p = profileText();
+    if (p) lines.push("This device: " + p);
+    if (state.changes && Object.keys(state.changes).length) {
+      var parts = [];
+      for (var k in state.changes) parts.push(k + " " + state.changes[k].from + " -> " + state.changes[k].to);
+      lines.push("Changed at boot: " + parts.join(", "));
+    }
+    if (state.reloadNeeded) lines.push("Reload the page to apply the change.");
+    statusEl.textContent = lines.join("\n");
+    if (reloadRow) reloadRow.style.display = state.reloadNeeded ? "flex" : "none";
+    var buttons = panelEl ? panelEl.querySelectorAll("button[data-mode]") : [];
+    for (var i = 0; i < buttons.length; ++i) {
+      var on = buttons[i].getAttribute("data-mode") === state.mode;
+      buttons[i].setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+  function refreshEffective() {
+    state.effective = state.mode === "low" || (state.mode === "auto" && state.profile && state.profile.weak) ? "low" : state.mode;
+  }
+  function setMode(mode) {
+    try { localStorage.setItem(MODE_KEY, mode); } catch (e) {}
+    var previous = state.mode;
+    state.mode = mode;
+    if (mode === "full") state.changes = null;
+    refreshEffective();
+    if (mode === "full" && previous !== "full") {
+      restoreAndWrite().then(function () { state.reloadNeeded = true; updateStatus(); });
+    }
+    state.reloadNeeded = true;
+    updateStatus();
+  }
+  function resetMode() {
+    try { localStorage.removeItem(MODE_KEY); localStorage.removeItem(STATS_KEY); } catch (e) {}
+    state.mode = "auto";
+    state.changes = null;
+    refreshEffective();
+    restoreAndWrite().then(function () { state.reloadNeeded = true; updateStatus(); });
+    state.reloadNeeded = true;
+    updateStatus();
+  }
+  function buildUI() {
+    if (btnEl || !document.body) return;
+    try {
+      btnEl = document.createElement("button");
+      btnEl.id = "wispcraft_perf_btn";
+      btnEl.type = "button";
+      btnEl.textContent = "Performance";
+      btnEl.title = "Performance mode: Auto, Low or Full";
+      panelEl = document.createElement("div");
+      panelEl.id = "wispcraft_perf_panel";
+      panelEl.setAttribute("role", "dialog");
+      panelEl.setAttribute("aria-label", "Performance mode");
+      panelEl.style.display = "none";
+      var head = document.createElement("div");
+      head.className = "wp_head";
+      var title = document.createElement("strong");
+      title.textContent = "Performance mode";
+      var close = document.createElement("button");
+      close.type = "button";
+      close.className = "wp_close";
+      close.textContent = "x";
+      close.setAttribute("aria-label", "Close");
+      close.addEventListener("click", function () { panelEl.style.display = "none"; });
+      head.appendChild(title); head.appendChild(close);
+      var modes = document.createElement("div");
+      modes.className = "wp_modes";
+      var defs = [["auto", "Auto", "Lowers settings on phones and weak devices; caps FPS to the display."],
+        ["low", "Low", "Lower render distance, fewer effects, lower FPS cap."],
+        ["full", "Full", "Keep the client's own settings."]];
+      for (var i = 0; i < defs.length; ++i) {
+        (function (d) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.setAttribute("data-mode", d[0]);
+          b.textContent = d[1];
+          b.title = d[2];
+          b.addEventListener("click", function () { setMode(d[0]); });
+          modes.appendChild(b);
+        })(defs[i]);
+      }
+      statusEl = document.createElement("div");
+      statusEl.className = "wp_status";
+      reloadRow = document.createElement("div");
+      reloadRow.className = "wp_reload";
+      reloadRow.style.display = "none";
+      var reload = document.createElement("button");
+      reload.type = "button";
+      reload.textContent = "Reload now";
+      reload.addEventListener("click", function () { try { location.reload(); } catch (e) {} });
+      var reset = document.createElement("button");
+      reset.type = "button";
+      reset.textContent = "Reset to defaults";
+      reset.title = "Remove the saved mode and put the original settings back";
+      reset.addEventListener("click", function () { resetMode(); });
+      reloadRow.appendChild(reload); reloadRow.appendChild(reset);
+      panelEl.appendChild(head); panelEl.appendChild(modes); panelEl.appendChild(statusEl); panelEl.appendChild(reloadRow);
+      btnEl.addEventListener("click", function () { panelEl.style.display = panelEl.style.display === "none" ? "block" : "none"; updateStatus(); });
+      document.body.appendChild(btnEl);
+      document.body.appendChild(panelEl);
+      var lockedNow = false, editOpen = false;
+      var syncBtn = function () {
+        btnEl.style.display = (lockedNow || editOpen) ? "none" : "";
+        if (lockedNow || editOpen) panelEl.style.display = "none";
+      };
+      document.addEventListener("pointerlockchange", function () {
+        try { lockedNow = !!document.pointerLockElement; } catch (e) { lockedNow = false; }
+        syncBtn();
+      });
+      // The client/Wispcraft Edit Profile panel owns the top-left corner while it is open.
+      setInterval(function () {
+        var ui = document.querySelector(".settings-ui");
+        var open = !!(ui && !ui.classList.contains("hidden"));
+        if (open !== editOpen) { editOpen = open; syncBtn(); }
+      }, 400);
+      updateStatus();
+    } catch (e) {}
+  }
+  window.__wispcraftPerf = {
+    state: state,
+    setMode: setMode,
+    reset: resetMode,
+    ready: null
+  };
+  state.mode = readMode();
+  state.effective = state.mode;
+  state.profile = detect();
+  state.lastFps = state.profile.lastFps;
+  var resolveReady;
+  window.__wispcraftPerf.ready = new Promise(function (res) { resolveReady = res; });
+  function finish(info) {
+    if (info) {
+      state.effective = info.effective || state.mode;
+      state.changes = info.changes || null;
+      state.supported = info.supported !== false;
+    }
+    try { resolveReady(state); } catch (e) {}
+    startMonitor();
+    try { if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", buildUI); else buildUI(); } catch (e) {}
+  }
+  measureRefresh().then(function (hz) {
+    state.refresh = hz;
+    return seed(state.profile, hz);
+  }).then(function (info) {
+    try {
+      if (window.__log) window.__log.push("L:[perf] mode=" + state.mode + " effective=" + state.effective
+        + " weak=" + state.profile.weak + (state.changes ? " changed=" + JSON.stringify(state.changes) : ""));
+    } catch (e) {}
+    finish(info);
+  }).catch(function (e) {
+    try { if (window.__log) window.__log.push("W:[perf] seed skipped: " + (e && e.message || e)); } catch (x) {}
+    finish(null);
+  });
+})();
 	</script>
 	<script type="text/javascript">
 var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;let i=/.+:wasm-function\[[0-9]+]:0x([0-9a-f]+).*/;let W=function(e){let t=n.get(e);if(typeof t==="undefined"){t=new Function("return "+e+";");n.set(e,t)}return t()};let D=function(e,t){new Function("value",e+" = value;")(t)};function y(e,t,n,r,o){let a={exports:null,userExports:t,stackDeobfuscator:null};if(!o){l(e)}u(e);s(e,a);c(e,a,n,r);f(e,a);d(e,a,o);e.teavmMath=Math;return{supplyExports(e){a.exports=e},supplyStackDeobfuscator(e){a.stackDeobfuscator=e}}}let M=Symbol("javaException");class T extends Error{#context;constructor(e,t){super();this.#context=e;this[M]=t;e.exports["teavm.setJsException"](t,this)}get message(){let t=this.#context.exports["teavm.exceptionMessage"];let n=this.#context.exports["teavm.stringToJs"];if(typeof t==="function"&&typeof n==="function"){let e=t(this[M]);if(e!=null){return n(e)}}return"(could not fetch message)"}}function l(e){e["wasm:js-string"]={fromCharCode:e=>String.fromCharCode(e),fromCharCodeArray:()=>{throw new Error("Not supported")},intoCharCodeArray:()=>{throw new Error("Not supported")},concat:(e,t)=>e+t,charCodeAt:(e,t)=>e.charCodeAt(t),length:e=>e.length,substring:(e,t,n)=>e.substring(t,n)}}function u(e){e.teavmDate={currentTimeMillis:()=>(new Date).getTime(),dateToString:e=>new Date(e).toString(),getYear:e=>new Date(e).getFullYear(),setYear(e,t){let n=new Date(e);n.setFullYear(t);return n.getTime()},getMonth:e=>new Date(e).getMonth(),setMonth(e,t){let n=new Date(e);n.setMonth(t);return n.getTime()},getDate:e=>new Date(e).getDate(),setDate(e,t){let n=new Date(e);n.setDate(t);return n.getTime()},create:(e,t,n,r,o,a)=>new Date(e,t,n,r,o,a).getTime(),createFromUTC:(e,t,n,r,o,a)=>Date.UTC(e,t,n,r,o,a)}}function s(e){let t="";let n="";e.teavmConsole={putcharStderr(e){if(e===10){console.error(t);t=""}else{t+=String.fromCharCode(e)}},putcharStdout(e){if(e===10){console.log(n);n=""}else{n+=String.fromCharCode(e)}}}}function c(t,r,e,n){let o=e.memory||{};let a=new FinalizationRegistry(e=>{let t=r.exports["teavm.reportGarbageCollectedValue"];if(typeof t!=="undefined"){t(e.queue,e.ref)}});let l=new FinalizationRegistry(e=>{let t=r.exports["teavm.reportGarbageCollectedString"];if(typeof t==="function"){t(e)}});t.teavm={createWeakRef(e,t,n){if(n!==null){a.register(e,{ref:t,queue:n})}return new WeakRef(e)},deref:e=>{let t=e.deref();return t!==void 0?t:null},createStringWeakRef(e,t){l.register(e,t);return new WeakRef(e)},stringDeref:e=>e.deref(),takeStackTrace(){let t=(new Error).stack;let n=[];for(let e of t.split("\n")){let t=i.exec(e);if(t!==null&&t.length>=2){let e=parseInt(t[1],16);n.push(e)}}return{getStack(){let e;if(r.stackDeobfuscator){try{e=r.stackDeobfuscator(n)}catch(e){console.warn("Could not deobfuscate stack",e)}}if(!e){e=n.map(e=>{return{className:"java.lang.Throwable$FakeClass",method:"fakeMethod",file:"Throwable.java",line:e}})}return e}}},decorateException(e){new T(r,e)},linearMemory(){return r.exports["teavm.memory"].buffer},notifyHeapResized:o.onResize||function(){}};if(n){let r=m(n);let e=r!==null?r.imported:p(n);if(e){let n=o["external"];if(!n){if(r===null){r={}}let e=o.minSize||r.min||0;let t=o.maxSize||r.max;n=new WebAssembly.Memory({shared:o.shared===true,initial:e,maximum:t})}t.teavm.memory=n}}}function f(e){e.teavmAsync={offer(e,t,n){let r=Math.max(0,n-Date.now());return setTimeout(()=>{t(e)},r)},kill(e){clearTimeout(e)}}}function p(e){return WebAssembly.Module.imports(e).findIndex(({module:e,name:t,kind:n})=>e==="teavm"&&t==="memory"&&n==="memory")>=0}function m(e){let t=WebAssembly.Module.customSections(e,"teavm.memoryRequirements");if(t.length!==1){return null}return JSON.parse((new TextDecoder).decode(t[0]))}function d(o,l,e){let i=Symbol("javaObject");let u=Symbol("functions");let a=Symbol("functionOrigin");let s=Symbol("wrapperCallMarker");let c=new WeakMap;let n=new WeakMap;let r=new Map;let f=new FinalizationRegistry(e=>r.delete(e));let p=new WeakMap;let t=2463534242;let m=()=>{let e=t;e^=e<<13;e^=e>>>17;e^=e<<5;t=e;return e};function y(e){return e}function d(n){let r="";let e=n.charAt(0);r+=w(e)?e:"_";for(let t=1;t<n.length;++t){let e=n.charAt(t);r+=h(e)?e:"_"}return r}function w(e){return e>="A"&&e<="Z"||e>="a"&&e<="z"||e==="_"||e==="$"}function h(e){return w(e)||e>="0"&&e<="9"}function b(e,t,n){if(e===null){D(t,n)}else{e[t]=n}}function g(a){if(a instanceof WebAssembly.Exception){let r=l.exports["teavm.javaException"];let o=l.exports["teavm.getJsException"];if(a.is(r)){let e=a.getArg(r,0);let t=j(e);if(t!==null){return t}let n=o(e);if(typeof n==="undefined"){n=new T(l,e)}return n}}return a}function v(e){if(M in e){return e[M]}else{return l.exports["teavm.js.wrapException"](e)}}function x(e){l.exports["teavm.js.throwException"](v(e))}function j(e){return l.exports["teavm.js.extractException"](e)}function J(e){throw g(e)}function A(e,t){try{return e!==null?e[t]:W(t)}catch(e){x(e)}}function C(e,t){let n=[];let r=[];for(let t=0;t<e.length;++t){let e="p"+t;n.push(e);r.push(e)}if(t){let e=r.length-1;r[e]="..."+r[e]}let o=r.join(", ");return new Function("rethrowJavaAsJs","fn",`return function(${o}) {\n`+`    try {\n`+`        return fn(${n.join(", ")});\n`+`    } catch (e) {\n`+`        rethrowJavaAsJs(e);\n`+`    }\n`+`};`)(J,e)}function S(e,t){return new Function("constructor",`return function ${e}(marker, javaObject) {\n`+`    return constructor.call(this, marker, javaObject);\n`+`}\n`)(t)}o.teavmJso={stringBuiltinsSupported:()=>e,isUndefined:e=>typeof e==="undefined",emptyArray:()=>[],appendToArray:(e,t)=>e.push(t),unwrapBoolean:e=>e?1:0,wrapBoolean:e=>!!e,getProperty:A,setProperty:b,setPropertyPure:b,global(e){try{return W(e)}catch(e){x(e)}},createClass(e,t,n){e=d(e||"JavaObject");let r;let o=S(e,function(e,t){if(e===s){r.call(this,t)}else if(n===null){throw new Error("This class can't be instantiated directly")}else{try{return n.apply(null,arguments)}catch(e){J(e)}}});if(t===null){r=function(e){this[i]=e;this[u]=null}}else{r=function(e){t.call(this,e)}}o.prototype=Object.create(t?t.prototype:Object.prototype);o.prototype.constructor=o;let a=S(e,function(e){return o.call(this,s,e)});a[s]=o;a.prototype=o.prototype;return a},exportClass(e){return e[s]},defineMethod(e,t,n,r){let o=[];let a=[];for(let t=1;t<n.length;++t){let e="p"+t;o.push(e);a.push(e)}if(r){let e=a.length-1;a[e]="..."+a[e]}let l=a.join(", ");e.prototype[t]=new Function("rethrowJavaAsJs","fn",`return function(${l}) {\n`+`    try {\n`+`        return fn(${["this",o].join(", ")});\n`+`    } catch (e) {\n`+`        rethrowJavaAsJs(e);\n`+`    }\n`+`};`)(J,n)},defineStaticMethod(e,t,n,r){e[t]=C(n,r)},defineFunction:C,defineProperty(e,t,n,r){let o={get(){try{return n(this)}catch(e){J(e)}}};if(r!==null){o.set=function(e){try{r(this,e)}catch(e){J(e)}}}Object.defineProperty(e.prototype,t,o)},defineStaticProperty(e,t,n,r){let o={get(){try{return n()}catch(e){J(e)}}};if(r!==null){o.set=function(e){try{r(e)}catch(e){J(e)}}}Object.defineProperty(e,t,o)},javaObjectToJS(e,t){if(e===null){return null}let n=c.get(e);if(typeof n!="undefined"){let e=n.deref();if(typeof e!=="undefined"){return e}}let r=new t(e);c.set(e,new WeakRef(r));return r},unwrapJavaObject(e){return e[i]},asFunction(e,t){if(e===null||e===undefined){return null}let n=e[u];if(n===null){n=Object.create(null);e[u]=n}let r=n[t];if(typeof r!=="function"){r=function(){return e[t].apply(e,arguments)};r[a]=e;n[t]=r}return r},functionAsObject(t,n){if(t===null||t===void 0){return null}let r=t[a];if(typeof r!=="undefined"){let e=r[u];if(e!==void 0&&e[n]===t){return r}}return{[n]:function(...e){try{return t(...e)}catch(e){J(e)}}}},wrapObject(t){if(t===null){return null}if(typeof t==="object"||typeof t==="function"||typeof"obj"==="symbol"){let e=t[i];if(typeof e==="object"){return e}e=n.get(t);if(e!==void 0){e=e.deref();if(e!==void 0){return e}}e=l.exports["teavm.jso.createWrapper"](t);n.set(t,new WeakRef(e));return e}else{let e=r.get(t);if(e!==void 0){e=e.deref();if(e!==void 0){return e}}e=l.exports["teavm.jso.createWrapper"](t);r.set(t,new WeakRef(e));f.register(e,t);return e}},isPrimitive:(e,t)=>typeof e===t||e===null,instanceOf:(e,t)=>e instanceof t,instanceOfOrNull:(e,t)=>e===null||e instanceof t,sameRef:(e,t)=>e===t,hashCode:t=>{if(typeof t==="object"||typeof t==="function"||typeof t==="symbol"){let e=p.get(t);if(typeof e==="number"){return e}e=m();p.set(t,e);return e}else if(typeof t==="number"){return t|0}else if(typeof t==="bigint"){return BigInt.asIntN(t,32)}else if(typeof t==="boolean"){return t?1:0}else{return 0}},apply:(e,t,n)=>{try{if(e===null){let e=W(t);return e(...n)}else{return e[t](...n)}}catch(e){x(e)}},concatArray:(e,t)=>[...e,...t],getJavaException:e=>e[M],getJSException:e=>{let t=l.exports["teavm.getJsException"];return t(e)},jsExports:()=>l.userExports};for(let e of["wrapByte","wrapShort","wrapChar","wrapInt","wrapLong","wrapFloat","wrapDouble","unwrapByte","unwrapShort","unwrapChar","unwrapInt","unwrapLong","unwrapFloat","unwrapDouble"]){o.teavmJso[e]=y}function F(e){try{return e()}catch(e){x(e)}}let k=[];for(let r=0;r<32;++r){let e=k.length===0?"":k.join(", ");let t=[...k,"body"].join(", ");o.teavmJso["createFunction"+r]=new Function("wrapCallFromJavaToJs",...k,"body",`return new Function('wrapCallFromJavaToJs', ${t}).bind(this, wrapCallFromJavaToJs);`).bind(null,F);o.teavmJso["bindFunction"+r]=(e,...t)=>e.bind(null,...t);o.teavmJso["callFunction"+r]=new Function("rethrowJsAsJava","fn",...k,`try {\n`+`    return fn(${e});\n`+`} catch (e) {\n`+`    rethrowJsAsJava(e);\n`+`}`).bind(null,x);o.teavmJso["callMethod"+r]=new Function("rethrowJsAsJava","getGlobalName","instance","method",...k,`try {\n`+`    return instance !== null\n`+`        ? instance[method](${e})\n`+`        : getGlobalName(method)(${e});\n`+`} catch (e) {\n`+`    rethrowJsAsJava(e);\n`+`}`).bind(null,x,W);o.teavmJso["construct"+r]=new Function("rethrowJsAsJava","constructor",...k,`try {\n`+`    return new constructor(${e});\n`+`} catch (e) {\n`+`    rethrowJsAsJava(e);\n`+`}`).bind(null,x);o.teavmJso["arrayOf"+r]=new Function(...k,"return ["+e+"]");let n="p"+(r+1);k.push(n)}}function t(e){return new Proxy(e,{get(e,t){let n=e[t];return new WebAssembly.Global({value:"externref",mutable:false},n)}})}async function w(t,a){let n=[];let r={};for(let{module:o,name:e}of h(t)){if(o in a){continue}let t=r[o];if(t===void 0){let e=[];t=e;r[o]=t;n.push((async()=>{let n=await import(o);let r={};for(let t of e){let e=t==="__self__"?n:n[t];r[t]=new WebAssembly.Global({value:"externref",mutable:false},e)}a[o]=r})())}t.push(e)}if(n.length===0){return}await Promise.all(n)}function h(e){let t=WebAssembly.Module.customSections(e,"teavm.imports");if(t.length!==1){return WebAssembly.Module.imports(e).filter(e=>e.kind==="global")}return JSON.parse((new TextDecoder).decode(t[0]))}async function r(e,t){if(!t){t={}}let n=t.nodejs||typeof process!=="undefined";let r=t.stackDeobfuscator||{};let o=r.infoLocation||"auto";let a=b(e,n);let[l,i,u]=await Promise.all([r.enabled?v(e,r,n):Promise.resolve(null),a,C(e,o,r,n)]);const s={};let c={};const f=y(s,c,t,i,await g());if(typeof t.installImports!=="undefined"){t.installImports(s)}if(!t.noAutoImports){await w(i,s)}let p=await WebAssembly.instantiate(i,s);f.supplyExports(p.exports);if(l){let e=o==="auto"||o==="embedded"?i:null;let t=A(e,u,l);if(t!==null){f.supplyStackDeobfuscator(t)}}let m={exports:c,instance:p,module:p.module};for(let t in p.exports){let e=p.exports[t];if(e instanceof WebAssembly.Global){Object.defineProperty(c,t,{get:()=>e.value})}}return m}async function b(e,t){if(typeof e!=="string"){return await WebAssembly.compile(e,{builtins:["js-string"]})}let[n,r]=await j(e,t);let o=await WebAssembly.compileStreaming(n,{builtins:["js-string"]});r();return o}let o=null;function g(){if(o===null){o=(async()=>{let n=new Int8Array([0,97,115,109,1,0,0,0,1,7,1,96,1,127,1,100,111,2,31,1,14,119,97,115,109,58,106,115,45,115,116,114,105,110,103,12,102,114,111,109,67,104,97,114,67,111,100,101,0,0,3,1,0,5,4,1,1,0,0,7,10,1,6,109,101,109,111,114,121,2,0,10,-127,-128,-128,0,0]);try{let e=new Response(n,{headers:{"Content-Type":"application/wasm"}});let t=await WebAssembly.compileStreaming(e,{builtins:["js-string"]});await WebAssembly.instantiate(t,{},{builtins:["js-string"]});return true}catch(e){return false}})()}return o}async function v(e,t,n){if(typeof e!=="string"&&!t.path){return null}try{const r={};const o=y(r,{},{},null,await g());const a=await x(t.path,e,n,r);o.supplyExports(a.exports);return a}catch(e){console.warn("Could not load deobfuscator",e);return null}}async function x(e,t,n,r){if(typeof e==="object"){return await WebAssembly.instantiate(e,r,{builtins:["js-string"]})}const o=e||t+"-deobfuscator.wasm";let[a,l]=await j(o,n);const{instance:i}=await WebAssembly.instantiateStreaming(a,r,{builtins:["js-string"]});l();return i}async function j(r,e){let o;let a;if(!e){o=await fetch(r);a=()=>{}}else{let e=await J();let t=await e.open(r,"r");let n=await t.readableWebStream();o=new Response(n,{headers:{"Content-Type":"application/wasm"}});a=()=>t.close()}return[o,a]}let a;async function J(){if(!a){a=import("node:fs/promises")}return await a}function A(e,t,n){let r=null;let o=false;function a(){if(!o){o=true;if(t!==null){try{r=n.exports.createFromExternalFile.value(t)}catch(e){console.warn("Could not load create deobfuscator",e)}}if(r==null&&e!==null){try{r=n.exports.createForModule.value(e)}catch(e){console.warn("Could not create deobfuscator from module data",e)}}}}return e=>{a();return r!==null?r.deobfuscate(e):[]}}async function C(e,t,n,r){if(!n.enabled){return null}if(typeof e!=="string"&&!n.externalInfoPath){return null}if(t!=="auto"&&t!=="external"){return null}if(typeof n.externalInfoPath==="object"){return n.externalInfoPath}let o=n.externalInfoPath||e+".teadbg";let a;if(!r){let e=await fetch(o);if(!e.ok){return null}a=await e.arrayBuffer()}else{let e=await J();a=(await e.readFile(o)).buffer}return new Int8Array(a)}return{load:r,defaults:y,wrapImport:t}})();
@@ -4607,15 +5050,29 @@ var TeaVM=TeaVM||{};TeaVM.wasmGC=TeaVM.wasmGC||(()=>{let n=new Map;let e=null;le
 
 				// Let the early-load layer paint before synchronous startup.
 				window.__eaglerSoon(() => {
+					var startMain = function () {
+						try {
+							window.__eaglerCrashJournal.stage("java-main");
+							main([]);
+							window.__log.push("L:[shell] main([]) returned");
+						} catch (e) {
+							window.__err = (e && (e.name + ": " + e.message)) || String(e);
+							console.error("SHELL_ERR " + window.__err + (e && e.stack ? "\n" + e.stack : ""));
+							window.__eaglerShowShellCrash(e);
+						}
+					};
+					// The performance script may rewrite the saved client settings first.
 					try {
-						window.__eaglerCrashJournal.stage("java-main");
-						main([]);
-						window.__log.push("L:[shell] main([]) returned");
-					} catch (e) {
-						window.__err = (e && (e.name + ": " + e.message)) || String(e);
-						console.error("SHELL_ERR " + window.__err + (e && e.stack ? "\n" + e.stack : ""));
-						window.__eaglerShowShellCrash(e);
-					}
+						var perf = window.__wispcraftPerf;
+						if (perf && perf.ready && typeof perf.ready.then === "function") {
+							var started = false;
+							var go = function () { if (started) return; started = true; startMain(); };
+							perf.ready.then(go, go);
+							setTimeout(go, 2000);
+							return;
+						}
+					} catch (e) {}
+					startMain();
 				});
 			} catch (e) {
 				window.__err = (e && (e.name + ": " + e.message)) || String(e);
