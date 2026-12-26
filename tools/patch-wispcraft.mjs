@@ -2169,6 +2169,36 @@ if (js.includes('id="skin_panel"') && js.includes(SKIN_HOOK_NEW)) {
   fatal = "account and skin page patch: the Settings tab markup was not in the expected shape";
 }
 
+// ---------------------------------------------------------------- patch 33: Edit Profile panel
+/* The Wisp and skin settings are the Edit Profile panel now: the title screen's Edit Profile icon
+   opens this dialog (play.html's wispcraft-edit-profile script calls showSettingsUI), the separate
+   "Wispcraft Settings" server-list entry is gone, and the header reads Edit Profile. The in-game
+   Wisp Settings entry is hidden in the wasm string pool by tools/patch-edit-profile.mjs. */
+const PANEL_PAIRS = [
+  ['<h1>Wispcraft</h1>', '<h1>Edit Profile</h1>'],
+  [
+    'set(A){$I=A,$I?.servers?$I.servers.unshift(Ag):$I.servers=[Ag],',
+    'set(A){$I=A,$I?.servers||($I.servers=[]),',
+  ],
+  [
+    'Microsoft/Mojang rejected the session token. Open Wispcraft Settings and add the account again.',
+    'Microsoft/Mojang rejected the session token. Open Edit Profile and add the account again.',
+  ],
+  [
+    'Connect to Wispcraft Settings to log in with Microsoft',
+    'Connect to Edit Profile to log in with Microsoft',
+  ],
+];
+if (PANEL_PAIRS.every(([, next]) => js.includes(next))) {
+  lines.push("[ok]   the panel is the Edit Profile panel and has no separate server entry");
+} else if (PANEL_PAIRS.every(([old, next]) => js.includes(old) || js.includes(next))) {
+  for (const [old, next] of PANEL_PAIRS) if (js.includes(old)) js = js.split(old).join(next);
+  changed++;
+  lines.push("[fix]  the panel is the Edit Profile panel and has no separate server entry");
+} else {
+  fatal = "Edit Profile panel patch: the dialog header, server-list entry or message was not in the expected shape";
+}
+
 // ---------------------------------------------------------------- validate before writing
 if (!fatal && changed) {
   const tmp = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "wispcraft-patch-")), "check.js");

@@ -2176,3 +2176,44 @@ wasm is 110,968,969 bytes, validates as a WebAssembly module, and its string poo
 `\nMade by ArchMC\nEdited by Lunamix_` and `Rewritten by %s | Edited by Lunamix_` with no trace of
 the removed alias. `node tools/patch-wispcraft.mjs --check` and
 `node tools/patch-credit.mjs --check` exit 0; `node --test` passes.
+
+## Wisp and skin settings moved into the Edit Profile panel (2026-12-26)
+
+The Wisp relay field, the Microsoft account controls and the Skin column already live on one
+Wispcraft page; that page is now the client's Edit Profile screen, and the separate Wispcraft
+Settings entry is gone. The keys (hold C zoom, G full bright, R sprint), the Microsoft sign-in
+flow and every credit are unchanged.
+
+- `wispcraft.js` (patch 33 in `tools/patch-wispcraft.mjs`): the dialog header is
+  `<h1>Edit Profile</h1>` (was `<h1>Wispcraft</h1>`), the separate `settings://` "Wispcraft
+  Settings" server entry is no longer unshifted into the server list (the player's own list stays
+  valid: `$I?.servers||($I.servers=[])`), and the two messages that named "Wispcraft Settings" now
+  say "Edit Profile". `node tools/patch-wispcraft.mjs --check` fails while any of these is old.
+- In-game wasm strings (`tools/patch-edit-profile.mjs`, new): the string-pool helper that makes
+  the client show its own "Wisp Settings" button now returns false, so the compiled client does
+  not add a separate entry; the six guidance strings that pointed at "Wisp Settings" now name
+  "Edit Profile". The pool size is unchanged: the lower brotli repack is padded back into the
+  internal Lua `gl.program` helper indentation. The repack uses brotli quality 9 so the run takes
+  under two minutes (payload 16,076,165 -> 18,626,510 brotli bytes, `play.html` 44,971,724 ->
+  48,372,197 chars); decompression and the client are the same. `--check` decompresses and
+  verifies in about a second and fails while the entry or any guidance string is old.
+- `play.html` (new inline script `wispcraft-edit-profile` after `wispcraft-qol`): the compiled
+  client draws an Edit Profile icon on the title screen (first of three small icon buttons). A
+  click or tap on that icon now opens the Wispcraft panel — Settings tab, raised above the game,
+  skin column refreshed — and that one press is kept from the game. The hit box is computed from
+  the canvas backing size, the canvas rect and the GUI scale (`guiScale` from `_eaglercraftX.g`
+  when set, otherwise the automatic scale). Clicks elsewhere, a second click while the panel is
+  open and clicks on the dialog itself pass through unchanged; desktop gets no new element.
+- Stale "Wisp Settings" wording in page messages, the launcher hint
+  (`Choose a server - the relay is set in Edit Profile.`) and the README now name Edit Profile.
+  The README also carries Lunamix_'s rewritten text from `single-file` with the settings section
+  updated.
+- `tools/patch-edit-profile.mjs` is added to the `verify.yml` checks and the `AGENTS.md`
+  checklist; `test/edit-profile-settings.test.mjs` is new and covers the panel markup, the
+  removed entry, the hidden wasm entry, the click/touch hit test and the pass-through rules.
+
+Checked on `main` (2026-12-26): `node tools/patch-edit-profile.mjs --check`,
+`node tools/patch-wispcraft.mjs --check`, `node tools/check-launcher.mjs play.html` and
+`node --test` pass. In the browser the title-screen Edit Profile icon opens the Edit Profile
+screen and the panel shows the Wisp Server field, the Microsoft accounts controls, the Skin
+column and the About credit.
