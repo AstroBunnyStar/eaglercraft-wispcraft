@@ -192,10 +192,17 @@ test("a touch on the icon opens the panel on touch devices", () => {
   assert.equal(end.stopped, true, "the release is swallowed");
 });
 
-test("the script creates no element and leaves desktop input alone outside the icon", () => {
+test("the script creates no element and leaves desktop and touch input alone outside the icon", () => {
   const r = run();
   const far = r.fire("mousedown", { clientX: 100, clientY: 100 });
   assert.equal(far.stopped, false);
   assert.equal(r.calls.show, 0);
+  const farTouch = r.fire("touchstart", { changedTouches: [{ clientX: 40, clientY: 600 }] });
+  assert.equal(farTouch.stopped, false, "a touch on the game area passes through on desktop-sized emulation too");
+  assert.equal(r.calls.show, 0);
+  const touchDevice = run({ width: 1170, height: 2532, rectWidth: 390, rectHeight: 844 });
+  const farPhoneTouch = touchDevice.fire("touchstart", { changedTouches: [{ clientX: 40, clientY: 700 }] });
+  assert.equal(farPhoneTouch.stopped, false, "a touch away from the icon is not swallowed on a phone");
+  assert.equal(touchDevice.calls.show, 0);
   assert.ok(!editProfileScript().includes("createElement"), "nothing is added to the DOM");
 });
