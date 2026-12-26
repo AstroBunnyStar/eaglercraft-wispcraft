@@ -28,7 +28,7 @@ what produced the current gap.
 
 `index.html`, `diagnose.html`, `wispcraft.js`, `assets.epk`, `sounds.epk`, `PATCHES.md`, `README.md`,
 `test/**`, `tools/check-launcher.mjs`, `tools/make-legacy-fixtures.mjs`,
-`tools/patch-credit.mjs`, `tools/patch-play-srv-hook.mjs`, `tools/patch-wispcraft.mjs`,
+`tools/patch-credit.mjs`, `tools/patch-edit-profile.mjs`, `tools/patch-play-srv-hook.mjs`, `tools/patch-wispcraft.mjs`,
 `tools/probe-relay.mjs`, `tools/relay-source.mjs`, `tools/sync-diagnose.mjs`,
 `tools/verify-published.mjs`, `tools/walk-picker.mjs`, `.github/workflows/verify.yml`, `AGENTS.md`.
 
@@ -51,6 +51,7 @@ node tools/walk-picker.mjs --check         # the picker ids, notes, row shape an
 node tools/patch-wispcraft.mjs --check     # bundle default still matches index.html's DEFAULT
 node tools/patch-play-srv-hook.mjs --check # the page still carries the join SRV hook
 node tools/patch-credit.mjs --check         # the client wasm still carries the Lunamix_ credit
+node tools/patch-edit-profile.mjs --check  # the wasm still hides the separate Wisp Settings entry
 node tools/sync-diagnose.mjs --check       # diagnose.html carries index.html's relay module
 node tools/check-launcher.mjs diagnose.html # the check page parses and needs no other file
 node tools/build-single-file.mjs --check   # `single-file` only: play.html is this exact build

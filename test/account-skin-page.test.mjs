@@ -320,7 +320,7 @@ test("the player name falls back from a Guest name to the profile blob name", ()
 test("the launcher hint shows no raw developer switch and the page can scroll on a phone", () => {
   assert.ok(!launcher.includes("device= to change"), "no ?device= developer text in the hint");
   assert.ok(!launcher.includes("index.html?servers=1 to change"), "no raw index.html?servers=1 hint");
-  assert.match(launcher, /Choose a server - the relay is the one in Wisp Settings\./, "choose-a-server hint kept");
+  assert.match(launcher, /Choose a server - the relay is set in Edit Profile\./, "choose-a-server hint names Edit Profile");
   assert.ok(!/html,body\{[^}]*overflow:hidden/.test(launcher), "the launcher is not locked to one screen");
   assert.ok(!/html,body\{[^}]*height:100%/.test(launcher), "short screens can scroll");
   assert.ok(/body\{[^}]*min-height:100vh/.test(launcher), "the body fills the screen at least");

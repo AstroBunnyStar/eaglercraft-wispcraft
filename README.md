@@ -1,5 +1,7 @@
 # eaglercraft wispcraft client
 
+Edited by **Lunamix_**.
+
 an eaglercraft 26.3 client with wispcraft bundled in, that i edited and host on github pages. it has a server picker and a few shortcuts that work right inside the game.
 
 - play in the browser: <https://astrobunnystar.github.io/eaglercraft-wispcraft/>
@@ -8,7 +10,7 @@ an eaglercraft 26.3 client with wispcraft bundled in, that i edited and host on 
 ## what's in it
 
 - **the client:** eaglercraft 26.3 on `play.html`. if the launcher isn't your thing, that page is the game.
-- **wispcraft settings:** the Wispcraft Settings tab on `play.html` holds the Wisp relay, your microsoft account controls and skin upload, preview and apply, all on one page. there is no separate client settings panel.
+- **wisp and skin settings:** the Edit Profile panel (the Edit Profile icon on the title screen) holds the Wisp relay, your microsoft account controls and skin upload, preview and apply, all on one page. there is no separate wisp settings entry and no separate client settings panel.
 - **in-game shortcuts:** hold `C` for 4x zoom, `G` for full bright, `R` to toggle sprint. these act on the game itself.
 - **server picker:** the launcher can list servers and write the one you pick into `servers.dat`, so a join works without hand-editing an entry.
 - **diagnose page:** `diagnose.html` is a small check page for when a school network or browser gives you grief.
@@ -24,7 +26,7 @@ an eaglercraft 26.3 client with wispcraft bundled in, that i edited and host on 
 
 ## credits
 
-**editor and owner of this client and repository: Lunamix_.**
+**Editor and owner of this client and repository: Lunamix_.**
 
 i didn't write eaglercraft or wispcraft. this client is built on other people's work:
 
