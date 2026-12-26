@@ -2251,3 +2251,47 @@ menu flow (Edit Profile, Default Username, title screen, Multiplayer warning) fi
 portrait. Landscape 844x390 was checked too. Joining a world could not be checked in that
 environment because the integrated server worker fails to download `assets.epk` (also on the
 live site before this change); the in-game touch controls still need a real phone test.
+
+## Lag fixes: performance mode and crash-journal beat (`play.html`, 2026-12-26)
+
+The client is a compiled Wasm bundle, so the page cannot edit its tick loop, chunk rebuild queue or
+texture uploads. What it can change are the saved client options and its own work behind the
+canvas. Client-side only, nothing sent to any server.
+
+- **Performance mode script (`<script id="wispcraft-perf">`).** Reads and rewrites the client's saved
+  options (`_eaglercraftX.g`, gzip + base64 of `key:value` lines) before `main([])` starts, waiting at
+  most 2 s. Weak device = phone/tablet, `deviceMemory <= 4`, 2 cores or less, a software WebGL
+  renderer (SwiftShader/llvmpipe/Software), or a last measured session under 24 FPS (saved by a
+  light rAF sampler). Auto also caps `maxFps` at the display rate measured by 8 rAF frames
+  (roughly 60/120/144 Hz). The client's defaults were `graphicsPreset "fast"`, `renderDistance 4`,
+  `maxFps 120`, `enableVsync true`. A named preset rewrites the video options it owns at load, so the
+  low path also selects the `custom` preset or the lowered values would be reset. Low path: render
+  distance 2, simulation distance 4, `maxFps` 30 (phone) or 60, mipmaps 0, cloud range 16, weather
+  radius 3, entity distance 0.5, AO off, V-Sync on, particles minimal, GL debug verbosity 0.
+  Every change is recorded in `wispcraft_perf_backup` with its old value. **Full** and **Reset to
+  defaults** restore only keys that still hold the value the page set, so later choices in the
+  client's Options menu stay. Values the client rejects (for example `entityDistanceScaling 0.35`)
+  are reset by the client itself; the tested values above are accepted.
+- **Clear setting.** A small `Performance` button at the top-left opens a panel with Auto / Low /
+  Full, Reset to defaults, this device's profile, the changes applied at boot and a Reload now
+  button. It hides while the Edit Profile panel is open or the game holds the mouse (pointer lock).
+- **Crash journal beat.** The 2 s heartbeat used to copy the last 120 log lines and telemetry and
+  write `eaglercraft26.crashJournal.v2` to localStorage every 2 s behind the canvas. It now checks
+  for a stall every 2 s but writes only on a stall, on a 15 s beat, on stage changes and when the
+  tab hides. Measured in 32 s at the title screen: 4 journal writes instead of about 16.
+- **Singleplayer worker (left as is).** In the test browser the integrated server worker's XHR for
+  `assets.epk` returns HTTP 200 with 7,094,869 bytes, yet the compiled worker still throws
+  `Could not download EPK file`. Absolute `assetsURI` entries and an ArrayBuffer-to-Uint8Array
+  response shim in the worker did not change it, so the cause is inside the compiled worker and not
+  a cheap page fix.
+
+Measurements (headless Chrome 159, SwiftShader software rendering, 1280x720, `?perfdebug`, title
+screen, average over each ~40-frame report): before, frame avg/max 84.26/750.20 ms (about 12 FPS),
+render 51.05 ms, present 31.89 ms, pre-frame loop 137.71/819.30 ms, client tick 0.43 ms, JS heap
+345 MB. After (auto, low settings active, `maxFps` capped 120 -> 60): frame avg 22.9 to 89.6 ms
+across reports (software renderer noise), tick 0.10 to 0.29 ms, JS heap 343 MB. The title screen is
+drawn by the software rasterizer, so these frame numbers are not a GPU measurement; the real
+in-world effect of render distance 2, no mipmaps, cloud range 16 and the FPS cap needs a machine
+with a GPU, a real phone, and a working singleplayer or server join.
+- `test/performance-mode.test.mjs` checks the script, UI labels, low path values, weak-device and
+display-cap logic, boot wait and the 15 s journal beat.
